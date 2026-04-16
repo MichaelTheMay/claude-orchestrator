@@ -1,0 +1,94 @@
+"""Entry point for Claude Orchestrator."""
+from __future__ import annotations
+
+import argparse
+import sys
+from pathlib import Path
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(
+        prog="conductor",
+        description="Linux TUI for orchestrating parallel Claude Code sessions in isolated git worktrees",
+    )
+    parser.add_argument(
+        "repo",
+        nargs="?",
+        default=".",
+        help="Path to the git repository (default: current directory)",
+    )
+    parser.add_argument(
+        "-c", "--config",
+        help="Path to conductor.json config file",
+    )
+    parser.add_argument(
+        "--init",
+        action="store_true",
+        help="Initialize a conductor.json in the target repo",
+    )
+    parser.add_argument(
+        "-V", "--version",
+        action="version",
+        version="%(prog)s 0.1.0",
+    )
+
+    args = parser.parse_args()
+    repo_path = Path(args.repo).resolve()
+
+    if not repo_path.exists():
+        print(f"Error: path does not exist: {repo_path}", file=sys.stderr)
+        sys.exit(1)
+
+    if args.init:
+        _init_config(repo_path)
+        return
+
+    # Verify it's a git repo
+    if not (repo_path / ".git").exists() and not (repo_path / ".git").is_file():
+        print(f"Error: not a git repository: {repo_path}", file=sys.stderr)
+        print("Run from inside a git repo, or pass the repo path as an argument.", file=sys.stderr)
+        sys.exit(1)
+
+    config_path = Path(args.config) if args.config else None
+
+    from .app import ConductorApp
+    app = ConductorApp(repo_path=repo_path, config_path=config_path)
+    app.run()
+
+
+def _init_config(repo_path: Path) -> None:
+    from .config import Config, RepoConfig
+
+    config_path = repo_path / "conductor.json"
+    if config_path.exists():
+        print(f"conductor.json already exists at {config_path}")
+        return
+
+    # Detect default branch
+    import subprocess
+    try:
+        result = subprocess.run(
+            ["git", "symbolic-ref", "refs/remotes/origin/HEAD", "--short"],
+            cwd=repo_path, capture_output=True, text=True,
+        )
+        default_branch = result.stdout.strip().replace("origin/", "") if result.returncode == 0 else "main"
+    except Exception:
+        default_branch = "main"
+
+    config = Config(
+        repos={
+            repo_path.name: RepoConfig(
+                path=str(repo_path),
+                default_branch=default_branch,
+                setup_script="# Add setup commands here, e.g.:\n# cp .env.example .env\n# npm install",
+                env_files=[".env"],
+            )
+        },
+    )
+    config.save(config_path)
+    print(f"Created {config_path}")
+    print("Edit it to configure setup scripts, env files, and other options.")
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,22 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "claude-orchestrator"
+version = "0.1.0"
+description = "Linux TUI for orchestrating parallel Claude Code sessions in isolated git worktrees"
+requires-python = ">=3.11"
+dependencies = [
+    "textual>=3.0.0",
+    "rich>=13.0.0",
+]
+
+[project.scripts]
+conductor = "orchestrator.__main__:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/orchestrator"]
+
+[tool.hatch.build.targets.sdist]
+include = ["src/orchestrator"]

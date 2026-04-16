@@ -1,0 +1,86 @@
+"""Session output and details view."""
+from __future__ import annotations
+
+from textual.app import ComposeResult
+from textual.reactive import reactive
+from textual.widget import Widget
+from textual.widgets import Label, RichLog, Static, TabbedContent, TabPane
+
+from ..models import Workspace
+
+
+class SessionView(Widget):
+    """Displays details and output for the selected workspace."""
+
+    workspace: reactive[Workspace | None] = reactive(None, recompose=True)
+
+    def compose(self) -> ComposeResult:
+        ws = self.workspace
+        if ws is None:
+            yield Static(
+                "\n  [dim]Select or create a workspace to get started.[/]\n\n"
+                "  [bold]Keybindings:[/]\n"
+                "  [bold]n[/]  New workspace\n"
+                "  [bold]l[/]  Launch Claude Code (interactive terminal)\n"
+                "  [bold]r[/]  Run Claude Code (headless with prompt)\n"
+                "  [bold]s[/]  Stop session\n"
+                "  [bold]d[/]  View diff\n"
+                "  [bold]g[/]  View git log\n"
+                "  [bold]c[/]  Create checkpoint\n"
+                "  [bold]m[/]  Merge to base branch\n"
+                "  [bold]x[/]  Remove workspace\n"
+                "  [bold]t[/]  Toggle todos\n"
+                "  [bold]?[/]  Help\n"
+                "  [bold]q[/]  Quit",
+                markup=True,
+                id="welcome",
+            )
+            return
+
+        status_colors = {
+            "idle": "dim white",
+            "running": "green",
+            "paused": "yellow",
+            "done": "cyan",
+            "error": "red",
+        }
+        color = status_colors.get(ws.status.value, "white")
+
+        yield Label(
+            f" {ws.name}  [{color}]{ws.status.value.upper()}[/]"
+            f"  [dim]branch:[/] {ws.branch}"
+            f"  [dim]age:[/] {ws.age}"
+            + (f"  [dim]pid:[/] {ws.pid}" if ws.pid else ""),
+            markup=True,
+            id="session-header",
+        )
+
+        with TabbedContent(id="session-tabs"):
+            with TabPane("Output", id="tab-output"):
+                log = RichLog(id="output-log", wrap=True, highlight=True, max_lines=5000)
+                yield log
+            with TabPane("Todos", id="tab-todos"):
+                if ws.todos:
+                    lines = ""
+                    for i, todo in enumerate(ws.todos):
+                        check = "x" if todo.get("done") else " "
+                        lines += f"  [{check}] {todo.get('text', '')}\n"
+                    yield Static(lines, id="todo-list")
+                else:
+                    yield Static("  [dim]No todos. Press [bold]t[/] to add one.[/]", markup=True)
+            with TabPane("Checkpoints", id="tab-checkpoints"):
+                if ws.checkpoints:
+                    lines = ""
+                    for i, cp in enumerate(ws.checkpoints):
+                        lines += f"  [{i}] {cp.message}  [dim]{cp.commit_hash[:8]}[/]\n"
+                    yield Static(lines, markup=True, id="checkpoint-list")
+                else:
+                    yield Static("  [dim]No checkpoints yet. Press [bold]c[/] to create one.[/]", markup=True)
+
+    def update_output(self, text: str) -> None:
+        """Append text to the output log."""
+        try:
+            log = self.query_one("#output-log", RichLog)
+            log.write(text)
+        except Exception:
+            pass
