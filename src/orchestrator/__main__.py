@@ -27,6 +27,11 @@ def main() -> None:
         help="Initialize a conductor.json in the target repo",
     )
     parser.add_argument(
+        "--status",
+        action="store_true",
+        help="Print an attention-sorted workspace table and exit (no TUI)",
+    )
+    parser.add_argument(
         "-V", "--version",
         action="version",
         version="%(prog)s 0.1.0",
@@ -51,9 +56,37 @@ def main() -> None:
 
     config_path = Path(args.config) if args.config else None
 
+    if args.status:
+        _print_status(repo_path, config_path)
+        return
+
     from .app import ConductorApp
     app = ConductorApp(repo_path=repo_path, config_path=config_path)
     app.run()
+
+
+def _print_status(repo_path: Path, config_path: Path | None) -> None:
+    from .attention import compute_attention
+    from .config import Config, RepoConfig
+    from .session import SessionManager
+    from .status_dump import format_status_table
+    from .worktree import WorktreeManager
+
+    config = Config.load(config_path)
+    repo_config = config.repos.get(
+        repo_path.name,
+        RepoConfig(path=str(repo_path), default_branch="main"),
+    )
+    worktree_mgr = WorktreeManager(repo_path, repo_config)
+    session_mgr = SessionManager(worktree_mgr, config)
+    session_mgr.load_workspaces()
+
+    rows = [
+        (ws, compute_attention(ws).score)
+        for ws in session_mgr.workspaces.values()
+    ]
+    rows.sort(key=lambda t: t[1], reverse=True)
+    sys.stdout.write(format_status_table(rows))
 
 
 def _init_config(repo_path: Path) -> None:
