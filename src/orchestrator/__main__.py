@@ -59,6 +59,11 @@ def main() -> None:
         help="List DONE/ERROR workspaces with sizes and emit `git worktree remove` commands (read-only)",
     )
     parser.add_argument(
+        "--cost",
+        action="store_true",
+        help="Print per-workspace token/cost summary from .conductor/telemetry.json and exit",
+    )
+    parser.add_argument(
         "--set-tags",
         metavar="NAME=t1,t2",
         help="Set tags on a workspace (use empty value to clear): --set-tags auth=alpha,beta",
@@ -110,6 +115,13 @@ def main() -> None:
         sys.exit(1)
 
     config_path = Path(args.config) if args.config else None
+
+    if args.cost:
+        from .cost_report import format_cost_report, load_telemetry
+
+        telem = load_telemetry(repo_path / ".conductor" / "telemetry.json")
+        sys.stdout.write(format_cost_report(telem))
+        return
 
     if args.set_tags:
         from .tags import TagStore, parse_tag_spec
