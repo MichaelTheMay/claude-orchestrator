@@ -461,24 +461,18 @@ class ConductorApp(App):
             self.notify(f"Failed: {e}", severity="error")
 
     def action_launch_interactive(self) -> None:
+        """Launch claude interactively in an external terminal window.
+
+        We don't embed claude's REPL inside the TUI because it's a full-screen
+        ink (alternate-screen) app — RichLog can't render alt-screen + cursor
+        positioning. External terminals handle it natively.
+        """
         if not self._selected:
             self.notify("Select a workspace first", severity="warning")
             return
-        ws = self.session_mgr.workspaces.get(self._selected)
-        if not ws:
+        if not self.session_mgr.workspaces.get(self._selected):
             self.notify("Workspace not found", severity="error")
             return
-        # Try embedded PTY first; fall back to external terminal on failure.
-        try:
-            import pty  # noqa: F401  (probe stdlib availability)
-            sv = self.query_one(SessionView)
-            sv.start_terminal(Path(ws.worktree_path))
-            self.notify(f"Embedded claude session started for '{self._selected}'")
-            return
-        except ImportError:
-            pass
-        except Exception as e:
-            self.notify(f"Embedded PTY failed ({e}); falling back to external terminal", severity="warning")
         self._do_launch_interactive()
 
     @work
@@ -773,14 +767,23 @@ class ConductorApp(App):
         self._selected = ws.branch
         self._refresh_workspace_list()
         self._refresh_session_view()
-        if cfg.interactive:
-            self.action_launch_interactive()
-        elif cfg.prompt:
+        # If prompt was supplied, kick off a headless run so the user sees
+        # output immediately. The `Interactive` switch instead opens an
+        # external terminal — useful for ad-hoc poking around.
+        if cfg.prompt:
             try:
                 await self.session_mgr.launch(ws.name, cfg.prompt)
+                self.notify(
+                    f"Created '{ws.name}' and started headless run",
+                    severity="information",
+                )
             except Exception as e:
-                self.notify(f"Couldn't start session: {e}", severity="error")
-        self.notify(f"Created workspace {ws.name}", severity="information")
+                self.notify(f"Created workspace but launch failed: {e}", severity="error")
+        elif cfg.interactive:
+            self.action_launch_interactive()
+            self.notify(f"Created '{ws.name}' and launched external terminal", severity="information")
+        else:
+            self.notify(f"Created workspace {ws.name}", severity="information")
 
     # ── Button handlers ────────────────────────────────────────────────
 
@@ -790,8 +793,29 @@ class ConductorApp(App):
 
     @on(Button.Pressed, "#btn-start")
     def _btn_start(self) -> None:
-        # Interactive (embedded PTY) start for the selected workspace.
-        self.action_launch_interactive()
+        # Headless run streamed into the Output tab — this is the path that
+        # actually shows live progress inside the TUI. Use `l` keybinding
+        # for an external interactive terminal.
+        if not self._selected:
+            self.notify("Select a workspace first", severity="warning")
+            return
+        ws = self.session_mgr.workspaces.get(self._selected)
+        if not ws:
+            return
+        if ws.prompt:
+            self._run_headless_with(ws.prompt)
+        else:
+            self.action_run_headless()  # opens prompt modal
+
+    @work
+    async def _run_headless_with(self, prompt: str) -> None:
+        if not self._selected:
+            return
+        try:
+            await self.session_mgr.launch(self._selected, prompt)
+            self.notify(f"Started '{self._selected}' — output streaming in Output tab")
+        except Exception as e:
+            self.notify(f"Failed: {e}", severity="error")
 
     @on(Button.Pressed, "#btn-stop")
     def _btn_stop(self) -> None:

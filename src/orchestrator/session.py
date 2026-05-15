@@ -492,7 +492,12 @@ def _which(name: str) -> bool:
 
 
 def _extract_event_text(event: dict) -> str:
-    """Pull human-readable text out of a stream-json event."""
+    """Pull human-readable text out of a stream-json event.
+
+    Filters out the firehose of `system: hook_started / hook_response / init /
+    status` events — only assistant text, tool calls, tool results, and the
+    final result are surfaced.
+    """
     if not isinstance(event, dict):
         return ""
     etype = event.get("type", "")
@@ -507,12 +512,21 @@ def _extract_event_text(event: dict) -> str:
                     continue
                 btype = block.get("type")
                 if btype == "text":
-                    parts.append(block.get("text", ""))
+                    text = block.get("text", "")
+                    if text:
+                        parts.append(text)
                 elif btype == "tool_use":
-                    parts.append(f"[tool: {block.get('name', '')}]")
-            return "".join(parts)
+                    name = block.get("name", "")
+                    inp = block.get("input", {})
+                    # Keep tool calls short — first arg value, truncated.
+                    summary = ""
+                    if isinstance(inp, dict) and inp:
+                        first_v = next(iter(inp.values()), "")
+                        summary = str(first_v)[:80]
+                    parts.append(f"\n[bold cyan]› {name}[/]  [dim]{summary}[/]")
+            return "\n".join(p for p in parts if p) + ("\n" if parts else "")
         if isinstance(content, str):
-            return content
+            return content + "\n"
 
     if etype == "user" and isinstance(message, dict):
         content = message.get("content", [])
@@ -527,15 +541,23 @@ def _extract_event_text(event: dict) -> str:
                                 parts.append(b.get("text", ""))
                     elif isinstance(raw, str):
                         parts.append(raw)
-            return "".join(parts)
+            joined = "".join(parts).strip()
+            if joined:
+                # Truncate giant tool outputs in the live log.
+                if len(joined) > 800:
+                    joined = joined[:800] + " …[truncated]"
+                return f"[dim]{joined}[/]\n"
 
     if etype == "result":
         text = event.get("result") or event.get("text") or ""
-        return str(text) if text else ""
+        if text:
+            return f"\n[bold green]✓ {text}[/]\n"
 
+    # Drop all system events (hook_started, hook_response, init, status, etc.) —
+    # they're high-volume noise. Surface only true error subtypes.
     if etype == "system":
         sub = event.get("subtype", "")
-        if sub:
-            return f"[system: {sub}]"
+        if "error" in sub.lower():
+            return f"[red][system error: {sub}][/]\n"
 
     return ""
