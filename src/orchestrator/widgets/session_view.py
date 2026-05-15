@@ -76,11 +76,44 @@ class SessionView(Widget):
                     yield Static(lines, markup=True, id="checkpoint-list")
                 else:
                     yield Static("  [dim]No checkpoints yet. Press [bold]c[/] to create one.[/]", markup=True)
+            with TabPane("Cost", id="tab-cost"):
+                yield Static(self._render_cost(ws), markup=True, id="cost-panel")
 
     def update_output(self, text: str) -> None:
         """Append text to the output log."""
         try:
             log = self.query_one("#output-log", RichLog)
             log.write(text)
+        except Exception:
+            pass
+
+    def _render_cost(self, ws: Workspace) -> str:
+        """Render the Cost tab body for a workspace."""
+        try:
+            telemetry = self.app.session_mgr.telemetry  # type: ignore[attr-defined]
+        except Exception:
+            return "  [dim]Telemetry unavailable.[/]"
+        stats = telemetry.workspace_stats(ws.branch)
+        totals = telemetry.all_time_totals()
+        model = stats.model or "[dim]unknown[/]"
+        return (
+            f"  [bold]Model:[/]        {model}\n"
+            f"  [bold]Input:[/]        {stats.input_tokens:,} tokens\n"
+            f"  [bold]Output:[/]       {stats.output_tokens:,} tokens\n"
+            f"  [bold]Cache read:[/]   {stats.cache_read_tokens:,} tokens\n"
+            f"  [bold]Cache write:[/]  {stats.cache_creation_tokens:,} tokens\n"
+            f"  [bold]Session cost:[/] ${stats.usd_cost:.2f}\n"
+            f"  [dim]─────────────────────────[/]\n"
+            f"  [bold]All-time:[/]     ${totals.usd_cost:.2f}"
+        )
+
+    def refresh_cost(self) -> None:
+        """Refresh the Cost panel content if mounted."""
+        ws = self.workspace
+        if ws is None:
+            return
+        try:
+            panel = self.query_one("#cost-panel", Static)
+            panel.update(self._render_cost(ws))
         except Exception:
             pass

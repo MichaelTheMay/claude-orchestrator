@@ -19,6 +19,7 @@ class RepoConfig:
     worktree_dir: str = ".conductor/worktrees"
     pre_merge_todos: list[str] = field(default_factory=list)
     cache_paths: list[str] = field(default_factory=list)
+    notifications_enabled: bool = True
 
 
 @dataclass
@@ -70,6 +71,7 @@ class Config:
                 "worktree_dir": repo.worktree_dir,
                 "pre_merge_todos": repo.pre_merge_todos,
                 "cache_paths": repo.cache_paths,
+                "notifications_enabled": repo.notifications_enabled,
             }
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(data, indent=2) + "\n")

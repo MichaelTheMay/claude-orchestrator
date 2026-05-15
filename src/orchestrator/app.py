@@ -363,6 +363,7 @@ class ConductorApp(App):
             sv.workspace = ws
             if ws.last_output:
                 sv.update_output(ws.last_output)
+            sv.refresh_cost()
         except Exception:
             pass
 
@@ -381,6 +382,17 @@ class ConductorApp(App):
             ]
             if self._selected:
                 parts.append(f"[bold]selected:[/] {self._selected}")
+                stats = self.session_mgr.telemetry.workspace_stats(self._selected)
+                total_tokens = (
+                    stats.input_tokens
+                    + stats.output_tokens
+                    + stats.cache_read_tokens
+                    + stats.cache_creation_tokens
+                )
+                if total_tokens or stats.usd_cost:
+                    parts.append(
+                        f"[dim]tokens:[/] {total_tokens:,} · ${stats.usd_cost:.2f}"
+                    )
             status.update(" | ".join(parts))
         except Exception:
             pass
