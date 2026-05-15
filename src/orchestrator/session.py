@@ -2,24 +2,31 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import signal
 import time
 from pathlib import Path
 
 from .models import Checkpoint, SessionStatus, Workspace
+from .notify import Notifier
+from .telemetry import TokenLedger
 from .worktree import WorktreeManager
 
 
 class SessionManager:
     """Manages Claude Code processes running in worktrees."""
 
-    def __init__(self, worktree_mgr: WorktreeManager):
+    def __init__(self, worktree_mgr: WorktreeManager, notifications_enabled: bool = True):
         self.worktree_mgr = worktree_mgr
         self.workspaces: dict[str, Workspace] = {}
         self._processes: dict[str, asyncio.subprocess.Process] = {}
         self._output_tasks: dict[str, asyncio.Task] = {}
         self._checkpoint_turn: dict[str, int] = {}
+        telemetry_path = self.worktree_mgr.repo_path / ".conductor" / "telemetry.json"
+        self.telemetry = TokenLedger(persist_path=telemetry_path)
+        self.notifications_enabled = notifications_enabled
+        self.notifier = Notifier(sound_enabled=notifications_enabled)
 
     async def create_workspace(
         self,
@@ -63,8 +70,8 @@ class SessionManager:
         if prompt is not None:
             ws.prompt = prompt
 
-        # Build the claude command
-        cmd = ["claude", "--no-input"]
+        # Build the claude command — stream-json gives us per-turn usage telemetry
+        cmd = ["claude", "--no-input", "--output-format", "stream-json", "--verbose"]
         if ws.prompt:
             cmd.extend(["--prompt", ws.prompt])
 
@@ -139,7 +146,12 @@ class SessionManager:
         self._processes.pop(name, None)
 
     async def _read_output(self, name: str, proc: asyncio.subprocess.Process) -> None:
-        """Read output from a non-interactive Claude Code process."""
+        """Read stream-json output from a headless Claude Code process.
+
+        Each line is expected to be a JSON event; we extract human-readable
+        text for the Output tab and feed usage events to the TokenLedger.
+        Non-JSON lines (warnings, errors) are passed through unchanged.
+        """
         ws = self.workspaces[name]
         assert proc.stdout is not None
 
@@ -147,27 +159,64 @@ class SessionManager:
         if ws.output_log_path:
             log_file = open(ws.output_log_path, "a")
 
+        def _append(text: str) -> None:
+            ws.last_output += text
+            if len(ws.last_output) > 10000:
+                ws.last_output = ws.last_output[-8000:]
+            if log_file:
+                log_file.write(text)
+                log_file.flush()
+
         try:
             while True:
                 line = await proc.stdout.readline()
                 if not line:
                     break
                 decoded = line.decode("utf-8", errors="replace")
-                ws.last_output += decoded
-                # Keep only last 10000 chars in memory
-                if len(ws.last_output) > 10000:
-                    ws.last_output = ws.last_output[-8000:]
-                if log_file:
-                    log_file.write(decoded)
-                    log_file.flush()
+                stripped = decoded.strip()
+                if not stripped:
+                    continue
+                try:
+                    event = json.loads(stripped)
+                except (json.JSONDecodeError, ValueError):
+                    _append(decoded)
+                    continue
+
+                # Record token usage telemetry
+                try:
+                    self.telemetry.record(ws.branch, event)
+                except Exception:
+                    pass
+
+                # Extract human-readable text for the Output tab
+                text = _extract_event_text(event)
+                if text:
+                    _append(text + "\n")
         finally:
             if log_file:
                 log_file.close()
 
         exit_code = await proc.wait()
+        prev_status = ws.status
         ws.status = SessionStatus.DONE if exit_code == 0 else SessionStatus.ERROR
         ws.pid = None
         self._processes.pop(name, None)
+
+        # Desktop notification + sound on transition from RUNNING
+        if prev_status == SessionStatus.RUNNING and self.notifications_enabled:
+            if ws.status == SessionStatus.DONE:
+                self.notifier.notify(
+                    "Claude session complete",
+                    f"{name} finished successfully",
+                )
+                self.notifier.play_sound("done")
+            else:
+                self.notifier.notify(
+                    "Claude session error",
+                    f"{name} exited with code {exit_code}",
+                    urgency="critical",
+                )
+                self.notifier.play_sound("error")
 
     async def stop(self, name: str) -> None:
         """Stop a running session."""
@@ -253,3 +302,53 @@ def _which(name: str) -> bool:
     """Check if a command is available."""
     import shutil
     return shutil.which(name) is not None
+
+
+def _extract_event_text(event: dict) -> str:
+    """Pull human-readable text out of a stream-json event."""
+    if not isinstance(event, dict):
+        return ""
+    etype = event.get("type", "")
+    message = event.get("message")
+
+    if etype == "assistant" and isinstance(message, dict):
+        content = message.get("content", [])
+        if isinstance(content, list):
+            parts = []
+            for block in content:
+                if not isinstance(block, dict):
+                    continue
+                btype = block.get("type")
+                if btype == "text":
+                    parts.append(block.get("text", ""))
+                elif btype == "tool_use":
+                    parts.append(f"[tool: {block.get('name', '')}]")
+            return "".join(parts)
+        if isinstance(content, str):
+            return content
+
+    if etype == "user" and isinstance(message, dict):
+        content = message.get("content", [])
+        if isinstance(content, list):
+            parts = []
+            for block in content:
+                if isinstance(block, dict) and block.get("type") == "tool_result":
+                    raw = block.get("content", "")
+                    if isinstance(raw, list):
+                        for b in raw:
+                            if isinstance(b, dict) and b.get("type") == "text":
+                                parts.append(b.get("text", ""))
+                    elif isinstance(raw, str):
+                        parts.append(raw)
+            return "".join(parts)
+
+    if etype == "result":
+        text = event.get("result") or event.get("text") or ""
+        return str(text) if text else ""
+
+    if etype == "system":
+        sub = event.get("subtype", "")
+        if sub:
+            return f"[system: {sub}]"
+
+    return ""
