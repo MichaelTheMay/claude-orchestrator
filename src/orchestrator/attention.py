@@ -63,6 +63,9 @@ def compute_attention(ws: Workspace, now: float | None = None) -> AttentionInfo:
     if status == SessionStatus.AWAITING_INPUT:
         return AttentionInfo(100, True, "awaiting-input")
 
+    if status == SessionStatus.MERGE_CONFLICT:
+        return AttentionInfo(100, True, "merge-conflict")
+
     if status == SessionStatus.ERROR:
         return AttentionInfo(100, is_unreviewed(ws), "error")
 

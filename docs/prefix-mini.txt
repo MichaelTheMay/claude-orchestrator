@@ -1,0 +1,18 @@
+Project: Claude Orchestrator (Textual TUI, Linux). Single warm-dark theme. No light mode.
+
+<brand_tokens>
+bg #1a1614 | surface #23201d | panel #2d2926 | border #3a342f
+fg #ede4d3 | muted #8a8074
+primary(clay) #c96442 | accent(gold) #d4a574
+success(sage) #7fa860 | warning(amber) #d9a441 | error(brick) #b3503e
+status: IDLE=muted~  RUNNING=success>  PAUSED=warning||  DONE=accent+  ERROR=error!
+font: user's terminal monospace (no font loading)
+</brand_tokens>
+
+<forbidden_defaults>
+Default Textual theme. Cyan accent. Pure white on black. Emoji status icons.
+Double/heavy box borders. Rich named colors (green/red/yellow) — use hex.
+Spinners on non-progressing work. Wall-of-text help.
+</forbidden_defaults>
+
+Hierarchy via color+weight+spacing only (all text is mono). Borders are hairline `tall`. Status always pairs color with a glyph. Transitions: instant for selection/tabs; let Textual handle modal fades.

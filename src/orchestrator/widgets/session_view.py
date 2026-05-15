@@ -5,12 +5,14 @@ from pathlib import Path
 
 from textual import on
 from textual.app import ComposeResult
+from textual.containers import Horizontal
 from textual.message import Message
 from textual.reactive import reactive
 from textual.widget import Widget
 from textual.widgets import Label, Static, TabbedContent, TabPane
 
 from ..models import SessionStatus, Workspace
+from .observability import ObservabilityPanel
 from .term_view import TermView
 
 
@@ -38,11 +40,33 @@ class SessionView(Widget):
 
     workspace: reactive[Workspace | None] = reactive(None, recompose=True)
 
+    DEFAULT_CSS = """
+    #output-split { height: 1fr; }
+    #output-split > TermView { width: 3fr; }
+    """
+
     def __init__(self, **kw) -> None:
         super().__init__(**kw)
         # One TermView per workspace branch — persists across `compose()` re-runs
         # so the user's claude session survives workspace switches.
         self._terms: dict[str, TermView] = {}
+        self._obs_panel: ObservabilityPanel | None = None
+
+    def _get_or_create_obs_panel(self) -> ObservabilityPanel:
+        if self._obs_panel is None:
+            self._obs_panel = ObservabilityPanel(id="obs-panel")
+        return self._obs_panel
+
+    def _tmux_session_for(self, ws: Workspace) -> str | None:
+        """Compute the tmux session name for this workspace, or None to disable.
+
+        Returns None if tmux isn't installed — TermView then falls back to
+        ephemeral pty.fork() and the session won't survive restarts.
+        """
+        from .. import tmux as tmux_mod
+        if not tmux_mod.has_tmux():
+            return None
+        return tmux_mod.session_name(Path(ws.repo_path), ws.branch)
 
     def compose(self) -> ComposeResult:
         ws = self.workspace
@@ -77,6 +101,7 @@ class SessionView(Widget):
             "done": "cyan",
             "error": "red",
             "awaiting_input": "bold magenta",
+            "merge_conflict": "bold red",
         }
         color = status_colors.get(ws.status.value, "white")
 
@@ -92,10 +117,14 @@ class SessionView(Widget):
 
         with TabbedContent(id="session-tabs"):
             with TabPane("Output", id="tab-output"):
-                # Embedded interactive claude REPL. The TermView is preserved
-                # across recompose by caching on the class dict.
+                # Two-column layout: smaller embedded terminal on the left,
+                # live observability metrics on the right.
                 term = self._get_or_create_term(ws)
-                yield term
+                panel = self._get_or_create_obs_panel()
+                panel.bind(ws, term)
+                with Horizontal(id="output-split"):
+                    yield term
+                    yield panel
             with TabPane("Todos", id="tab-todos"):
                 if ws.todos:
                     lines = ""
@@ -122,13 +151,54 @@ class SessionView(Widget):
         """Return the cached TermView for this workspace, creating it if missing."""
         term = self._terms.get(ws.branch)
         if term is None:
+            tmux_name = self._tmux_session_for(ws)
             term = TermView(
                 cwd=Path(ws.worktree_path),
                 command=["claude"],
                 id=f"term-{ws.branch.replace('/', '_').replace(' ', '_')}",
+                tmux_session=tmux_name,
+            )
+            # Hook prompt-state transitions back to the SessionManager so the
+            # workspace status flips to AWAITING_INPUT when claude pauses —
+            # which triggers the bell, notification, attention sort, and the
+            # "Needs you" banner.
+            branch = ws.branch
+            term.set_state_callback(
+                lambda state, b=branch: self._on_term_state_change(b, state)
             )
             self._terms[ws.branch] = term
         return term
+
+    def _on_term_state_change(self, branch: str, state: str) -> None:
+        """Forward TermView prompt-state into SessionManager status."""
+        try:
+            mgr = self.app.session_mgr  # type: ignore[attr-defined]
+        except Exception:
+            return
+        ws = None
+        for candidate in mgr.workspaces.values():
+            if candidate.branch == branch:
+                ws = candidate
+                break
+        if ws is None:
+            return
+        # Don't override terminal states the user explicitly set, nor a
+        # MERGE_CONFLICT which needs human resolution.
+        if ws.status in (
+            SessionStatus.ERROR,
+            SessionStatus.DONE,
+            SessionStatus.PAUSED,
+            SessionStatus.MERGE_CONFLICT,
+        ):
+            return
+        if state == "awaiting_input":
+            target = SessionStatus.AWAITING_INPUT
+        elif state == "running":
+            target = SessionStatus.RUNNING
+        else:  # "idle" — PTY exited
+            target = SessionStatus.IDLE
+        if ws.status != target:
+            mgr._set_status(ws, target)  # noqa: SLF001 (intentional API reuse)
 
     def start_terminal(self) -> None:
         """Start claude in the embedded TermView for the active workspace."""
@@ -146,12 +216,27 @@ class SessionView(Widget):
         term.focus()
 
     def stop_terminal(self) -> None:
+        """Detach from the embedded PTY. Tmux session keeps running."""
         ws = self.workspace
         if ws is None:
             return
         term = self._terms.get(ws.branch)
         if term is not None:
             term.stop()
+
+    def kill_terminal(self) -> bool:
+        """Detach AND kill the underlying tmux session (ends claude).
+
+        Returns True if a tmux session was actually killed.
+        """
+        ws = self.workspace
+        if ws is None:
+            return False
+        term = self._terms.get(ws.branch)
+        if term is None:
+            return False
+        term.stop()
+        return term.kill_tmux_session()
 
     def submit_to_terminal(self, text: str) -> bool:
         """Type the given text + Enter into the active TermView (convenience)."""

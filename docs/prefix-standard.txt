@@ -1,0 +1,66 @@
+You are working on **Claude Orchestrator**, a Linux TUI built with Textual + Rich. It manages parallel Claude Code sessions in isolated git worktrees. The user is a working software engineer who looks at this app for hours — the visual language must be calm, warm, legible, and craftsmanly. Anthropic-warm aesthetic family. Single dark mode. No light mode.
+
+<brand_tokens>
+background  #1a1614   surface     #23201d   panel       #2d2926   border      #3a342f
+foreground  #ede4d3   muted       #8a8074
+primary     #c96442 (clay / burnt-sienna)
+accent      #d4a574 (warm gold)
+success     #7fa860 (sage)
+warning     #d9a441 (amber)
+error       #b3503e (brick)
+
+status mapping (color + glyph — both required, never color alone):
+  IDLE     muted   ~     RUNNING  success >     PAUSED  warning ||
+  DONE     accent  +     ERROR    error   !
+
+diff mapping: +added=success  -removed=error  @@hunk=accent  diff-header=bold primary
+
+typography: user's terminal monospace; we don't load fonts. Hierarchy comes
+from color + weight + spacing — never font family. Use `bold` only for
+load-bearing emphasis (workspace name, STATUS word, modal title, key prefix).
+Reserve `italic` for hover-equivalent annotations only.
+
+spacing (Textual cells): tight=`0 1`, comfy=`1 2`, loose=`2 4`, gap-row=`1`.
+sidebar width 35 (min 25). Modal widths: input 60, confirm 50.
+Borders: hairline `tall` only — never `heavy` or `double`.
+</brand_tokens>
+
+<forbidden_defaults>
+- Default Textual theme (cool grays + cyan/violet accent) — instantly stock.
+- Cyan as accent color anywhere.
+- Pure #FFFFFF text on pure #000000.
+- Emoji status icons (🟢 🔴 ⚠️) — alignment breaks across terminals.
+- Heavy/double box-drawing borders, corner ornaments.
+- Rich named colors (`green`, `red`, `yellow`) for status — they get remapped by user's terminal scheme. Use hex.
+- Purple-to-pink gradients in ASCII art / banners.
+- Bouncy/spring pseudo-animations via redraw.
+- Wall-of-text help screens without hierarchy.
+- Spinners on idle or non-progressing work — running indicator is a steady glyph in sage.
+</forbidden_defaults>
+
+<accessibility>
+- Color is never the only signal — every status pairs color with a glyph.
+- Contrast floor 4.5:1 (AA Body) for any text-on-surface pair. `muted` is reserved for `surface` background; never put `muted` text on `panel`.
+- Every action has a keybinding (no mouse-required affordances).
+- No motion that the user can't skip; Textual's reduced-motion behavior is inherited.
+- Terminal min 90x30; document, do not silently break below.
+</accessibility>
+
+<motion>
+Selection and tab switches: instant.
+Status changes: instant color swap, no transition.
+Modal in/out: Textual default fade — do not override.
+No spinners unless progress is measurable.
+(For web companion: 120–180ms ease-out, hero ≤240ms, no bounce.)
+</motion>
+
+<component_rules>
+- WorkspaceListItem: one row, padding 0, `glyph name  branch  age` with double-space separators, glyph in status color, branch/age in muted (`[dim]`).
+- Session header: panel bg, `name  STATUS  branch: x  age: y  pid: z` — STATUS bold + status color, labels muted.
+- Modals: panel bg, `border: tall $primary` (input) or `border: tall $warning` (confirm). Title bold + accent.
+- Diff lines: never apply background banding — let structure breathe.
+- Status line: dock bottom, height 1, panel bg, `repo | N workspaces | M running | selected: name`.
+- Help screen: section headers bold + accent; `bold key + muted description` per row.
+</component_rules>
+
+Apply these tokens and rules to every styling decision. When uncertain between two warm palette choices, prefer the lower-saturation, longer-readability option.

@@ -1,0 +1,90 @@
+{
+  "$schema": "https://design-tokens.github.io/community-group/format/",
+  "$description": "Claude Orchestrator (Textual TUI) — Anthropic-warm design tokens. Terminal-rendered; hex values are 24-bit and must degrade gracefully to xterm-256.",
+  "color": {
+    "background":  { "$value": "#1a1614", "$type": "color", "$description": "App canvas. Warm near-black with slight red bias." },
+    "surface":     { "$value": "#23201d", "$type": "color", "$description": "Sidebar, log content, default panel fill." },
+    "panel":       { "$value": "#2d2926", "$type": "color", "$description": "Raised surfaces — modals, header bars, status line." },
+    "border":      { "$value": "#3a342f", "$type": "color", "$description": "Hairline borders and separators." },
+    "foreground":  { "$value": "#ede4d3", "$type": "color", "$description": "Body text. Warm cream, never pure white." },
+    "muted":       { "$value": "#8a8074", "$type": "color", "$description": "Secondary text, dim hints, metadata." },
+    "primary":     { "$value": "#c96442", "$type": "color", "$description": "Clay / burnt-sienna. Header bars, focused selection, brand accent." },
+    "accent":      { "$value": "#d4a574", "$type": "color", "$description": "Warm gold. Highlights, modal titles, DONE state." },
+    "success":     { "$value": "#7fa860", "$type": "color", "$description": "Sage green. Running session, added diff lines." },
+    "warning":     { "$value": "#d9a441", "$type": "color", "$description": "Amber. Paused state, confirmation modal frame." },
+    "error":       { "$value": "#b3503e", "$type": "color", "$description": "Brick. Error state, removed diff lines." }
+  },
+  "status": {
+    "idle":    { "$value": "{color.muted}",   "$type": "color", "$extensions": { "design-prompt-gen": { "glyph": "~"  } } },
+    "running": { "$value": "{color.success}", "$type": "color", "$extensions": { "design-prompt-gen": { "glyph": ">"  } } },
+    "paused":  { "$value": "{color.warning}", "$type": "color", "$extensions": { "design-prompt-gen": { "glyph": "||" } } },
+    "done":    { "$value": "{color.accent}",  "$type": "color", "$extensions": { "design-prompt-gen": { "glyph": "+"  } } },
+    "error":   { "$value": "{color.error}",   "$type": "color", "$extensions": { "design-prompt-gen": { "glyph": "!"  } } }
+  },
+  "diff": {
+    "added":      { "$value": "{color.success}", "$type": "color" },
+    "removed":    { "$value": "{color.error}",   "$type": "color" },
+    "hunk":       { "$value": "{color.accent}",  "$type": "color" },
+    "fileHeader": { "$value": "{color.primary}", "$type": "color" }
+  },
+  "spacing": {
+    "tight":  { "$value": "0 1", "$type": "dimension", "$description": "Textual cells. Inline labels, status line." },
+    "comfy":  { "$value": "1 2", "$type": "dimension", "$description": "Modal interior, help screen." },
+    "loose":  { "$value": "2 4", "$type": "dimension", "$description": "Welcome hero block." },
+    "gapRow": { "$value": "1",   "$type": "dimension", "$description": "Margin-bottom between major sections." }
+  },
+  "size": {
+    "sidebarWidth":    { "$value": "35", "$type": "dimension", "$description": "Workspace list column width in cells." },
+    "sidebarMinWidth": { "$value": "25", "$type": "dimension" },
+    "modalInputWidth": { "$value": "60", "$type": "dimension" },
+    "modalConfirmWidth": { "$value": "50", "$type": "dimension" },
+    "minTerminal":     { "$value": "90x30", "$type": "dimension", "$description": "Recommended minimum cols x rows." }
+  },
+  "typography": {
+    "$description": "TUI inherits user's terminal monospace font. Web companion may use:",
+    "displayFamily": { "$value": "Inter Tight", "$type": "fontFamily", "$extensions": { "design-prompt-gen": { "weights": [400, 500, 700], "source": "Google Fonts" } } },
+    "codeFamily":    { "$value": "JetBrains Mono", "$type": "fontFamily", "$extensions": { "design-prompt-gen": { "weights": [400, 500], "source": "Google Fonts" } } }
+  },
+  "motion": {
+    "$description": "Textual transitions are minimal — selection and tab switches are instant. Values below apply to web companion / docs.",
+    "quick":   { "$value": "120ms", "$type": "duration" },
+    "default": { "$value": "180ms", "$type": "duration" },
+    "hero":    { "$value": "240ms", "$type": "duration" },
+    "easing":  { "$value": "cubic-bezier(0.2, 0.0, 0, 1.0)", "$type": "cubicBezier", "$description": "Ease-out, no overshoot." }
+  },
+  "$extensions": {
+    "design-prompt-gen": {
+      "project": "claude-orchestrator",
+      "projectType": "textual-tui",
+      "aestheticFamily": "anthropic-warm",
+      "modes": {
+        "dark": { "$description": "Default and only mode." },
+        "highContrast": { "$description": "Future work; not implemented." }
+      },
+      "textualThemeMapping": {
+        "primary":    "color.primary",
+        "secondary":  "color.accent",
+        "accent":     "color.accent",
+        "foreground": "color.foreground",
+        "background": "color.background",
+        "surface":    "color.surface",
+        "panel":      "color.panel",
+        "success":    "color.success",
+        "warning":    "color.warning",
+        "error":      "color.error"
+      },
+      "forbiddenDefaults": [
+        "Default Textual theme colors",
+        "Cyan as accent",
+        "Pure white on pure black",
+        "Emoji status icons",
+        "Heavy/double box-drawing borders",
+        "Generic Rich named colors (green/red/yellow) for status",
+        "Purple-to-pink gradients in ASCII",
+        "Bouncy spring pseudo-animations",
+        "Wall-of-text help without hierarchy",
+        "Animated spinners on idle/non-progressing work"
+      ]
+    }
+  }
+}
