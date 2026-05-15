@@ -1,12 +1,15 @@
 """Session output and details view."""
 from __future__ import annotations
 
+from pathlib import Path
+
 from textual.app import ComposeResult
 from textual.reactive import reactive
 from textual.widget import Widget
 from textual.widgets import Label, RichLog, Static, TabbedContent, TabPane
 
 from ..models import Workspace
+from .pty_view import PTYWidget
 
 
 class SessionView(Widget):
@@ -59,6 +62,12 @@ class SessionView(Widget):
             with TabPane("Output", id="tab-output"):
                 log = RichLog(id="output-log", wrap=True, highlight=True, max_lines=5000)
                 yield log
+            with TabPane("Terminal", id="tab-terminal"):
+                yield Static(
+                    "  [dim]Press [bold]l[/] to start an embedded claude session.[/]",
+                    markup=True,
+                    id="terminal-placeholder",
+                )
             with TabPane("Todos", id="tab-todos"):
                 if ws.todos:
                     lines = ""
@@ -117,3 +126,42 @@ class SessionView(Widget):
             panel.update(self._render_cost(ws))
         except Exception:
             pass
+
+    def start_terminal(self, cwd: Path, command: list[str] | None = None) -> PTYWidget | None:
+        """Replace the Terminal tab placeholder with a fresh PTYWidget and switch to it."""
+        try:
+            pane = self.query_one("#tab-terminal", TabPane)
+        except Exception:
+            return None
+        for child in list(pane.children):
+            try:
+                child.remove()
+            except Exception:
+                pass
+        pty_widget = PTYWidget(cwd, command=command, id="terminal-pty")
+        pane.mount(pty_widget)
+        try:
+            tabs = self.query_one("#session-tabs", TabbedContent)
+            tabs.active = "tab-terminal"
+        except Exception:
+            pass
+        return pty_widget
+
+    def stop_terminal(self) -> None:
+        """Remove the embedded PTY and restore the placeholder."""
+        try:
+            pane = self.query_one("#tab-terminal", TabPane)
+        except Exception:
+            return
+        for child in list(pane.children):
+            try:
+                child.remove()
+            except Exception:
+                pass
+        pane.mount(
+            Static(
+                "  [dim]Press [bold]l[/] to start an embedded claude session.[/]",
+                markup=True,
+                id="terminal-placeholder",
+            )
+        )
