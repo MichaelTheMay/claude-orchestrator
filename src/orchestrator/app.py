@@ -310,28 +310,6 @@ class ConductorApp(App):
         min-width: 12;
     }
 
-    #prompt-bar {
-        height: 3;
-        padding: 0 1;
-        background: $surface;
-        border-bottom: tall $primary-background;
-    }
-
-    #prompt-label {
-        width: auto;
-        content-align: left middle;
-        height: 3;
-    }
-
-    #prompt-input {
-        width: 1fr;
-        margin: 0 1;
-    }
-
-    #prompt-run-btn {
-        min-width: 10;
-    }
-
     #attention-banner {
         height: 3;
         padding: 0 1;
@@ -603,46 +581,46 @@ class ConductorApp(App):
             self.notify(f"Failed to launch: {e}", severity="error")
 
     def action_run_headless(self) -> None:
-        """Focus the inline prompt bar (or submit it if already filled)."""
+        """Boot the embedded claude REPL in the Output tab."""
         if not self._selected:
             self.notify("Select a workspace first", severity="warning")
+            return
+        ws = self.session_mgr.workspaces.get(self._selected)
+        if not ws:
             return
         try:
             sv = self.query_one(SessionView)
         except Exception:
             return
-        if not sv.submit_prompt_if_filled():
-            sv.focus_prompt()
-
-    @on(SessionView.RunPromptRequested)
-    def _on_inline_prompt(self, event: SessionView.RunPromptRequested) -> None:
-        """Inline prompt bar submitted — launch headless run."""
-        self._launch_headless(event.workspace_name, event.prompt)
+        sv.start_terminal()
+        # Reflect RUNNING status so sidebar + status line update.
+        self.session_mgr._set_status(ws, SessionStatus.RUNNING)
+        self.notify(f"Started embedded claude session for '{ws.name}'")
 
     @on(SessionView.StopRequested)
     def _on_inline_stop(self, event: SessionView.StopRequested) -> None:
-        """Inline Stop button pressed — stop the session."""
         self._selected = event.workspace_name
         self.action_stop_session()
-
-    @work
-    async def _launch_headless(self, name: str, prompt: str) -> None:
-        try:
-            await self.session_mgr.launch(name, prompt)
-            self.notify(f"Started '{name}' — output streaming in Output tab")
-        except Exception as e:
-            self.notify(f"Failed: {e}", severity="error")
 
     def action_stop_session(self) -> None:
         if not self._selected:
             self.notify("Select a workspace first", severity="warning")
             return
+        # Stop any embedded TermView for this workspace.
+        try:
+            sv = self.query_one(SessionView)
+            sv.stop_terminal()
+        except Exception:
+            pass
         self._do_stop()
 
     @work
     async def _do_stop(self) -> None:
         if self._selected:
             await self.session_mgr.stop(self._selected)
+            ws = self.session_mgr.workspaces.get(self._selected)
+            if ws:
+                self.session_mgr._set_status(ws, SessionStatus.IDLE)
             self.notify(f"Stopped '{self._selected}'")
             self._refresh_workspace_list()
 

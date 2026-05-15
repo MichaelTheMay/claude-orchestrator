@@ -1,27 +1,33 @@
 """Session output and details view."""
 from __future__ import annotations
 
+from pathlib import Path
+
 from textual import on
 from textual.app import ComposeResult
-from textual.containers import Horizontal
 from textual.message import Message
 from textual.reactive import reactive
 from textual.widget import Widget
-from textual.widgets import Button, Input, Label, RichLog, Static, TabbedContent, TabPane
+from textual.widgets import Label, Static, TabbedContent, TabPane
 
 from ..models import SessionStatus, Workspace
+from .term_view import TermView
 
 
 class SessionView(Widget):
-    """Displays details and output for the selected workspace."""
+    """Displays details and output for the selected workspace.
 
-    class RunPromptRequested(Message):
-        """Emitted when the inline prompt bar wants to start a headless run."""
+    The Output tab is a true embedded terminal (pyte VT100 emulator) that
+    hosts an interactive `claude` REPL — typing in this widget goes straight
+    to the child process via PTY. Other tabs are passive views.
+    """
 
-        def __init__(self, workspace_name: str, prompt: str) -> None:
+    class StartRequested(Message):
+        """Emitted when the user wants to start claude in the embedded terminal."""
+
+        def __init__(self, workspace_name: str) -> None:
             super().__init__()
             self.workspace_name = workspace_name
-            self.prompt = prompt
 
     class StopRequested(Message):
         """Emitted when the user clicks the inline Stop button."""
@@ -31,9 +37,12 @@ class SessionView(Widget):
             self.workspace_name = workspace_name
 
     workspace: reactive[Workspace | None] = reactive(None, recompose=True)
-    # Track what's already written to the output log per workspace, so refreshes
-    # only append the new tail rather than duplicating the entire buffer.
-    _output_written: dict[str, int] = {}
+
+    def __init__(self, **kw) -> None:
+        super().__init__(**kw)
+        # One TermView per workspace branch — persists across `compose()` re-runs
+        # so the user's claude session survives workspace switches.
+        self._terms: dict[str, TermView] = {}
 
     def compose(self) -> ComposeResult:
         ws = self.workspace
@@ -42,15 +51,18 @@ class SessionView(Widget):
                 "\n  [dim]Select or create a workspace to get started.[/]\n\n"
                 "  [bold]Keybindings:[/]\n"
                 "  [bold]n[/]  New workspace\n"
-                "  [bold]l[/]  Launch Claude Code (external interactive terminal)\n"
-                "  [bold]r[/]  Focus prompt bar (run headless)\n"
-                "  [bold]s[/]  Stop session\n"
+                "  [bold]+[/]  New session (config popup)\n"
+                "  [bold]r[/] / Start button   Boot embedded claude REPL\n"
+                "  [bold]s[/] / Stop button    Terminate session\n"
+                "  [bold]l[/]  Launch claude in EXTERNAL terminal\n"
                 "  [bold]d[/]  View diff\n"
                 "  [bold]g[/]  View git log\n"
                 "  [bold]c[/]  Create checkpoint\n"
                 "  [bold]m[/]  Merge to base branch\n"
                 "  [bold]x[/]  Remove workspace\n"
-                "  [bold]t[/]  Toggle todos\n"
+                "  [bold]M[/]  Mute / unmute (stop nagging)\n"
+                "  [bold]a[/]  Mark AWAITING_INPUT\n"
+                "  [bold]O[/]  Open project (file browser)\n"
                 "  [bold]?[/]  Help\n"
                 "  [bold]q[/]  Quit",
                 markup=True,
@@ -64,6 +76,7 @@ class SessionView(Widget):
             "paused": "yellow",
             "done": "cyan",
             "error": "red",
+            "awaiting_input": "bold magenta",
         }
         color = status_colors.get(ws.status.value, "white")
 
@@ -71,42 +84,18 @@ class SessionView(Widget):
             f" {ws.name}  [{color}]{ws.status.value.upper()}[/]"
             f"  [dim]branch:[/] {ws.branch}"
             f"  [dim]age:[/] {ws.age}"
-            + (f"  [dim]pid:[/] {ws.pid}" if ws.pid else ""),
+            + (f"  [dim]pid:[/] {ws.pid}" if ws.pid else "")
+            + ("  [dim]🔇 muted[/]" if getattr(ws, "muted", False) else ""),
             markup=True,
             id="session-header",
         )
 
-        # Inline prompt bar — always visible. Pre-filled with the workspace's
-        # saved prompt so re-runs are one keystroke (Enter).
-        running = ws.status == SessionStatus.RUNNING
-        with Horizontal(id="prompt-bar"):
-            yield Static("  [bold]Prompt:[/] ", markup=True, id="prompt-label")
-            yield Input(
-                value=ws.prompt or "",
-                placeholder=(
-                    "Running — press Stop to interrupt"
-                    if running
-                    else "What should claude do?  (Enter to run)"
-                ),
-                disabled=running,
-                id="prompt-input",
-            )
-            yield Button(
-                "■ Stop" if running else "▶ Run",
-                id="prompt-run-btn",
-                variant="warning" if running else "success",
-            )
-
         with TabbedContent(id="session-tabs"):
             with TabPane("Output", id="tab-output"):
-                log = RichLog(
-                    id="output-log",
-                    wrap=True,
-                    highlight=False,
-                    markup=True,
-                    max_lines=5000,
-                )
-                yield log
+                # Embedded interactive claude REPL. The TermView is preserved
+                # across recompose by caching on the class dict.
+                term = self._get_or_create_term(ws)
+                yield term
             with TabPane("Todos", id="tab-todos"):
                 if ws.todos:
                     lines = ""
@@ -127,124 +116,80 @@ class SessionView(Widget):
             with TabPane("Cost", id="tab-cost"):
                 yield Static(self._render_cost(ws), markup=True, id="cost-panel")
 
-    # ── Inline-prompt handlers ─────────────────────────────────────────
+    # ── TermView lifecycle ─────────────────────────────────────────────
 
-    @on(Input.Submitted, "#prompt-input")
-    def _on_prompt_submitted(self, event: Input.Submitted) -> None:
-        self._fire_prompt(event.value)
+    def _get_or_create_term(self, ws: Workspace) -> TermView:
+        """Return the cached TermView for this workspace, creating it if missing."""
+        term = self._terms.get(ws.branch)
+        if term is None:
+            term = TermView(
+                cwd=Path(ws.worktree_path),
+                command=["claude"],
+                id=f"term-{ws.branch.replace('/', '_').replace(' ', '_')}",
+            )
+            self._terms[ws.branch] = term
+        return term
 
-    @on(Button.Pressed, "#prompt-run-btn")
-    def _on_run_btn(self) -> None:
+    def start_terminal(self) -> None:
+        """Start claude in the embedded TermView for the active workspace."""
         ws = self.workspace
         if ws is None:
             return
-        # When already running, the button is "■ Stop" — emit a stop request
-        # by sending an empty prompt with a sentinel; cleaner: just route to
-        # the app's stop binding via a separate message.
-        if ws.status == SessionStatus.RUNNING:
-            self.post_message(self.StopRequested(ws.branch))
-            return
-        try:
-            inp = self.query_one("#prompt-input", Input)
-        except Exception:
-            return
-        self._fire_prompt(inp.value)
-
-    def _fire_prompt(self, value: str) -> None:
-        ws = self.workspace
-        if ws is None:
-            return
-        text = (value or "").strip()
-        if not text:
-            return
-        # Switch to Output tab so the user sees the stream.
+        term = self._get_or_create_term(ws)
+        if not term.is_pty_running:
+            term.start()
         try:
             tabs = self.query_one("#session-tabs", TabbedContent)
             tabs.active = "tab-output"
         except Exception:
             pass
-        self.post_message(self.RunPromptRequested(ws.branch, text))
+        term.focus()
 
-    def focus_prompt(self) -> None:
-        """Focus the inline prompt input (called by `r` keybinding / Start button)."""
-        try:
-            inp = self.query_one("#prompt-input", Input)
-            inp.focus()
-        except Exception:
-            pass
-
-    def sync_busy_state(self) -> None:
-        """Reconcile the prompt-bar's disabled state with the current workspace status.
-
-        The `workspace` reactive only recomposes when assigned a *different* value;
-        mutating fields on the same instance doesn't trigger recompose, so we
-        explicitly update the prompt-bar widgets each refresh tick.
-        """
+    def stop_terminal(self) -> None:
         ws = self.workspace
         if ws is None:
             return
-        running = ws.status == SessionStatus.RUNNING
-        try:
-            inp = self.query_one("#prompt-input", Input)
-            btn = self.query_one("#prompt-run-btn", Button)
-        except Exception:
-            return
-        inp.disabled = running
-        inp.placeholder = (
-            "Running — press Stop to interrupt"
-            if running
-            else "What should claude do?  (Enter to run)"
-        )
-        if running:
-            btn.label = "■ Stop"
-            btn.variant = "warning"
-        else:
-            btn.label = "▶ Run"
-            btn.variant = "success"
+        term = self._terms.get(ws.branch)
+        if term is not None:
+            term.stop()
 
-    def submit_prompt_if_filled(self) -> bool:
-        """Submit the inline prompt if it has content; return True if submitted."""
-        try:
-            inp = self.query_one("#prompt-input", Input)
-        except Exception:
+    def submit_to_terminal(self, text: str) -> bool:
+        """Type the given text + Enter into the active TermView (convenience)."""
+        ws = self.workspace
+        if ws is None:
             return False
-        value = (inp.value or "").strip()
-        if not value:
-            inp.focus()
+        term = self._terms.get(ws.branch)
+        if term is None or not term.is_pty_running:
             return False
-        self._fire_prompt(value)
+        term._write(text.encode("utf-8") + b"\r")
         return True
 
-    # ── Output rendering ───────────────────────────────────────────────
-
-    def update_output(self, full_output: str) -> None:
-        """Sync the RichLog with the workspace's full output buffer.
-
-        Only the new tail (since last call) is appended; on workspace switch
-        the log is cleared and the entire buffer is written once.
-        """
+    def focus_terminal(self) -> None:
         ws = self.workspace
         if ws is None:
             return
-        try:
-            log = self.query_one("#output-log", RichLog)
-        except Exception:
-            return
-        key = ws.branch
-        already = self._output_written.get(key, 0)
-        if already > len(full_output):
-            log.clear()
-            already = 0
-        new_tail = full_output[already:]
-        if new_tail:
-            log.write(new_tail)
-            self._output_written[key] = len(full_output)
+        term = self._terms.get(ws.branch)
+        if term is not None:
+            try:
+                term.focus()
+            except Exception:
+                pass
+
+    def sync_busy_state(self) -> None:
+        """Placeholder kept for compatibility — TermView manages its own state."""
+        return
+
+    # ── Output rendering (legacy headless flow — kept for non-TermView paths) ──
+
+    def update_output(self, full_output: str) -> None:
+        """No-op: the embedded TermView renders live PTY output directly."""
+        return
 
     def watch_workspace(self, old: Workspace | None, new: Workspace | None) -> None:
-        """When the selected workspace changes, reset the per-workspace write cursor."""
+        """When workspace changes, focus the new term if available."""
         if new is None:
             return
-        self._output_written.pop(new.branch, None)
+        # The cached TermView persists; we just focus it on switch.
 
     # ── Cost tab ───────────────────────────────────────────────────────
 
