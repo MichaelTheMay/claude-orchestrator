@@ -44,6 +44,11 @@ def main() -> None:
              "Comma-separate for multiple.",
     )
     parser.add_argument(
+        "--doctor",
+        action="store_true",
+        help="Check the environment (git, claude, clipboard, notify-send) and exit",
+    )
+    parser.add_argument(
         "-V", "--version",
         action="version",
         version="%(prog)s 0.1.0",
@@ -59,6 +64,13 @@ def main() -> None:
     if args.init:
         _init_config(repo_path)
         return
+
+    if args.doctor:
+        from .doctor import format_doctor_report, run_checks
+
+        results = run_checks(repo_path)
+        sys.stdout.write(format_doctor_report(results))
+        sys.exit(0 if all(r.ok for r in results) else 1)
 
     # Verify it's a git repo
     if not (repo_path / ".git").exists() and not (repo_path / ".git").is_file():
