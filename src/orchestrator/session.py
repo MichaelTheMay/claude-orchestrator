@@ -7,52 +7,55 @@ import signal
 import time
 from pathlib import Path
 
+from .config import Config
 from .models import Checkpoint, SessionStatus, Workspace
+from .state import StateStore
 from .worktree import WorktreeManager
 
 
 class SessionManager:
     """Manages Claude Code processes running in worktrees."""
 
-    def __init__(self, worktree_mgr: WorktreeManager):
+    def __init__(
+        self,
+        worktree_mgr: WorktreeManager,
+        config: Config | None = None,
+    ):
         self.worktree_mgr = worktree_mgr
+        self.config = config or Config()
         self.workspaces: dict[str, Workspace] = {}
         self._processes: dict[str, asyncio.subprocess.Process] = {}
         self._output_tasks: dict[str, asyncio.Task] = {}
         self._checkpoint_turn: dict[str, int] = {}
+        self._auto_checkpoint_tasks: dict[str, asyncio.Task] = {}
+        self.state_store = StateStore(worktree_mgr.repo_path)
+        self._state = self.state_store.load()
         self.load_workspaces()
 
     def load_workspaces(self) -> None:
-        """Load existing worktrees as workspaces."""
+        """Discover existing worktrees from git and register them, merging saved state."""
         try:
             worktrees = self.worktree_mgr.list_worktrees()
         except Exception:
             return
-        
+
         for wt in worktrees:
             try:
                 path = Path(wt["path"])
-                # Skip the main repo worktree
                 if path == self.worktree_mgr.repo_path:
                     continue
-                # Only load worktrees within our managed directory
                 try:
                     path.relative_to(self.worktree_mgr.worktree_base)
                 except ValueError:
-                    continue  # Not within our worktree base
-                
-                branch = wt.get("branch")
-                if not branch:
-                    # Fallback to path name if branch not found
-                    branch = path.name
+                    continue
+
+                branch = wt.get("branch") or path.name
                 if branch.startswith("refs/heads/"):
                     branch = branch.replace("refs/heads/", "")
-                
-                # Set up output log path
+
                 log_dir = path / ".conductor"
                 log_path = log_dir / "output.log"
-                
-                # Try to read existing output if available
+
                 last_output = ""
                 if log_path.exists():
                     try:
@@ -60,20 +63,86 @@ class SessionManager:
                             last_output = f.read()
                     except Exception:
                         pass
-                
+
                 ws = Workspace(
                     name=branch,
                     branch=branch,
                     worktree_path=path,
                     repo_path=self.worktree_mgr.repo_path,
                     output_log_path=log_path,
-                    last_output=last_output[-8000:] if last_output else "",  # Keep last 8000 chars
+                    last_output=last_output[-8000:] if last_output else "",
                 )
-                self.workspaces[branch] = ws
-                self._checkpoint_turn[branch] = 0
+                self.adopt_workspace(ws)
             except Exception:
-                # Skip this worktree if there's an error
                 continue
+
+    # ── State persistence ──────────────────────────────────────────────
+
+    @staticmethod
+    def _apply_saved_to_workspace(ws: Workspace, saved: dict) -> None:
+        if "prompt" in saved and not ws.prompt:
+            ws.prompt = saved.get("prompt") or ""
+        todos = saved.get("todos")
+        if isinstance(todos, list) and not ws.todos:
+            ws.todos = [
+                {"text": t.get("text", ""), "done": bool(t.get("done", False))}
+                for t in todos
+                if isinstance(t, dict)
+            ]
+        last_status = saved.get("last_status")
+        if last_status:
+            try:
+                ws.status = SessionStatus[last_status]
+            except KeyError:
+                try:
+                    ws.status = SessionStatus(last_status.lower())
+                except ValueError:
+                    pass
+
+    def adopt_workspace(self, ws: Workspace) -> Workspace:
+        """Register a workspace, merging any saved state on top."""
+        existing = self.workspaces.get(ws.branch)
+        if existing is not None:
+            return existing
+        saved = self._state.get("workspaces", {}).get(ws.branch)
+        if saved:
+            self._apply_saved_to_workspace(ws, saved)
+        self.workspaces[ws.branch] = ws
+        self._checkpoint_turn.setdefault(ws.branch, 0)
+        return ws
+
+    def _persist_workspace(self, ws: Workspace) -> None:
+        try:
+            self.state_store.update_workspace(
+                ws.branch,
+                name=ws.name,
+                prompt=ws.prompt,
+                todos=list(ws.todos),
+                created_at=ws.created_at,
+                last_status=ws.status.name,
+            )
+        except OSError:
+            pass
+
+    def add_todo(self, name: str, text: str, done: bool = False) -> bool:
+        ws = self.workspaces.get(name)
+        if not ws:
+            return False
+        ws.todos.append({"text": text, "done": done})
+        self._persist_workspace(ws)
+        return True
+
+    def set_prompt(self, name: str, prompt: str) -> bool:
+        ws = self.workspaces.get(name)
+        if not ws:
+            return False
+        ws.prompt = prompt
+        self._persist_workspace(ws)
+        return True
+
+    def _set_status(self, ws: Workspace, status: SessionStatus) -> None:
+        ws.status = status
+        self._persist_workspace(ws)
 
     async def create_workspace(
         self,
@@ -104,6 +173,7 @@ class SessionManager:
             ws.last_output = f"[setup]\n{setup_output}\n"
         self.workspaces[name] = ws
         self._checkpoint_turn[name] = 0
+        self._persist_workspace(ws)
         return ws
 
     async def launch(self, name: str, prompt: str | None = None) -> None:
@@ -135,12 +205,13 @@ class SessionManager:
 
         self._processes[name] = proc
         ws.pid = proc.pid
-        ws.status = SessionStatus.RUNNING
+        self._set_status(ws, SessionStatus.RUNNING)
 
         # Start output reader
         self._output_tasks[name] = asyncio.create_task(
             self._read_output(name, proc)
         )
+        self._maybe_start_auto_checkpoint(ws)
 
     async def launch_interactive(self, name: str, prompt: str | None = None) -> None:
         """Launch an interactive Claude Code session in a new terminal."""
@@ -171,12 +242,13 @@ class SessionManager:
                 )
                 self._processes[name] = proc
                 ws.pid = proc.pid
-                ws.status = SessionStatus.RUNNING
+                self._set_status(ws, SessionStatus.RUNNING)
 
                 # Monitor the process
                 self._output_tasks[name] = asyncio.create_task(
                     self._monitor_interactive(name, proc)
                 )
+                self._maybe_start_auto_checkpoint(ws)
                 return
 
         raise RuntimeError(
@@ -188,9 +260,10 @@ class SessionManager:
         """Monitor an interactive session for completion."""
         ws = self.workspaces[name]
         await proc.wait()
-        ws.status = SessionStatus.DONE
+        self._set_status(ws, SessionStatus.DONE)
         ws.pid = None
         self._processes.pop(name, None)
+        self._cancel_auto_checkpoint(name)
 
     async def _read_output(self, name: str, proc: asyncio.subprocess.Process) -> None:
         """Read output from a non-interactive Claude Code process."""
@@ -219,9 +292,12 @@ class SessionManager:
                 log_file.close()
 
         exit_code = await proc.wait()
-        ws.status = SessionStatus.DONE if exit_code == 0 else SessionStatus.ERROR
+        self._set_status(
+            ws, SessionStatus.DONE if exit_code == 0 else SessionStatus.ERROR
+        )
         ws.pid = None
         self._processes.pop(name, None)
+        self._cancel_auto_checkpoint(name)
 
     async def stop(self, name: str) -> None:
         """Stop a running session."""
@@ -240,9 +316,10 @@ class SessionManager:
         except ProcessLookupError:
             pass
 
-        ws.status = SessionStatus.IDLE
+        self._set_status(ws, SessionStatus.IDLE)
         ws.pid = None
         self._processes.pop(name, None)
+        self._cancel_auto_checkpoint(name)
 
     async def remove_workspace(self, name: str, force: bool = False) -> None:
         """Stop session and remove workspace."""
@@ -250,6 +327,10 @@ class SessionManager:
         self.worktree_mgr.remove(name, force=force)
         self.workspaces.pop(name, None)
         self._checkpoint_turn.pop(name, None)
+        try:
+            self.state_store.remove_workspace(name)
+        except OSError:
+            pass
 
     def checkpoint(self, name: str, message: str = "") -> Checkpoint | None:
         """Create a checkpoint in the workspace."""
@@ -301,6 +382,48 @@ class SessionManager:
 
     def get_file_changes(self, name: str) -> list[dict]:
         return self.worktree_mgr.get_file_changes(name)
+
+    # ── Auto-checkpoint scheduler ──────────────────────────────────────
+
+    def _maybe_start_auto_checkpoint(self, ws: Workspace) -> None:
+        if not getattr(self.config, "auto_checkpoint", False):
+            return
+        interval = max(5, int(getattr(self.config, "checkpoint_interval", 60) or 60))
+        # Avoid duplicates
+        existing = self._auto_checkpoint_tasks.get(ws.branch)
+        if existing and not existing.done():
+            return
+        task = asyncio.create_task(self._auto_checkpoint_loop(ws, interval))
+        self._auto_checkpoint_tasks[ws.branch] = task
+
+    def _cancel_auto_checkpoint(self, name: str) -> None:
+        task = self._auto_checkpoint_tasks.pop(name, None)
+        if task and not task.done():
+            task.cancel()
+
+    async def _auto_checkpoint_loop(self, ws: Workspace, interval: int) -> None:
+        """Periodically checkpoint a running workspace when it has changes."""
+        try:
+            while ws.status == SessionStatus.RUNNING:
+                await asyncio.sleep(interval)
+                if ws.status != SessionStatus.RUNNING:
+                    break
+                try:
+                    if not self.worktree_mgr.has_changes(ws.branch):
+                        continue
+                    changes = self.worktree_mgr.get_file_changes(ws.branch)
+                    files_changed = len(changes)
+                    output_lines = ws.last_output.count("\n") if ws.last_output else 0
+                    msg = (
+                        f"[auto] {output_lines} output lines, "
+                        f"{files_changed} file{'s' if files_changed != 1 else ''} changed"
+                    )
+                    self.checkpoint(ws.branch, msg)
+                except Exception:
+                    # Never let auto-checkpoint failure crash the loop
+                    continue
+        except asyncio.CancelledError:
+            return
 
 
 def _which(name: str) -> bool:

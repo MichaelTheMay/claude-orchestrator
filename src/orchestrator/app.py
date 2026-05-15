@@ -303,6 +303,7 @@ class ConductorApp(App):
         Binding("t", "add_todo", "Todo", priority=True),
         Binding("o", "view_output", "Output", priority=True),
         Binding("f", "view_files", "Files", priority=True),
+        Binding("R", "rebuild_cache", "Rebuild Cache", priority=True),
         Binding("question_mark", "help", "Help", priority=True),
         Binding("q", "quit", "Quit"),
     ]
@@ -317,7 +318,8 @@ class ConductorApp(App):
             default_branch="main",
         ))
         self.worktree_mgr = WorktreeManager(self.repo_path, repo_config)
-        self.session_mgr = SessionManager(self.worktree_mgr)
+        self.repo_config = repo_config
+        self.session_mgr = SessionManager(self.worktree_mgr, self.config)
         self._selected: str | None = None
 
     def compose(self) -> ComposeResult:
@@ -629,3 +631,27 @@ class ConductorApp(App):
 
     def action_help(self) -> None:
         self.push_screen(HelpScreen())
+
+    @work
+    async def action_rebuild_cache(self) -> None:
+        cache_paths = list(self.repo_config.cache_paths)
+        if not cache_paths:
+            self.notify(
+                "No cache_paths configured. Edit conductor.json to add entries "
+                "like 'node_modules' or '.venv'.",
+                severity="warning",
+            )
+            return
+        self.notify("Rebuilding dependency cache...")
+        try:
+            loop = asyncio.get_event_loop()
+            warmed = await loop.run_in_executor(
+                None, self.worktree_mgr.rebuild_cache, cache_paths
+            )
+            self.notify(
+                f"Rebuilt cache ({len(warmed)} path{'s' if len(warmed) != 1 else ''}): "
+                + ", ".join(warmed) if warmed else "Rebuilt cache (no paths found in repo)",
+                severity="information",
+            )
+        except Exception as e:
+            self.notify(f"Cache rebuild failed: {e}", severity="error")

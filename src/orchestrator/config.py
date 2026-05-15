@@ -18,6 +18,7 @@ class RepoConfig:
     env_files: list[str] = field(default_factory=lambda: [".env"])
     worktree_dir: str = ".conductor/worktrees"
     pre_merge_todos: list[str] = field(default_factory=list)
+    cache_paths: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -38,7 +39,10 @@ class Config:
         data = json.loads(path.read_text())
         repos = {}
         for name, rdata in data.get("repos", {}).items():
-            repos[name] = RepoConfig(**rdata)
+            # Tolerate unknown keys from older/newer schemas
+            allowed = {f.name for f in RepoConfig.__dataclass_fields__.values()}
+            filtered = {k: v for k, v in rdata.items() if k in allowed}
+            repos[name] = RepoConfig(**filtered)
         return cls(
             repos=repos,
             default_agent=data.get("default_agent", "claude"),
@@ -65,6 +69,7 @@ class Config:
                 "env_files": repo.env_files,
                 "worktree_dir": repo.worktree_dir,
                 "pre_merge_todos": repo.pre_merge_todos,
+                "cache_paths": repo.cache_paths,
             }
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(data, indent=2) + "\n")

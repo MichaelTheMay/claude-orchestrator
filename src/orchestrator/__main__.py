@@ -82,12 +82,20 @@ def _init_config(repo_path: Path) -> None:
                 default_branch=default_branch,
                 setup_script="# Add setup commands here, e.g.:\n# cp .env.example .env\n# npm install",
                 env_files=[".env"],
+                # Opt-in: populate to symlink heavy dep dirs from a shared
+                # cache into each new worktree. Suggested defaults:
+                # ["node_modules", ".venv", "target", "dist"].
+                cache_paths=[],
             )
         },
     )
     config.save(config_path)
     print(f"Created {config_path}")
     print("Edit it to configure setup scripts, env files, and other options.")
+    print(
+        "Tip: add directories like 'node_modules' or '.venv' to "
+        "cache_paths to share dependency installs across worktrees via symlinks."
+    )
 
 
 if __name__ == "__main__":

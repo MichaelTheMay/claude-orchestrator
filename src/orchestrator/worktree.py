@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -51,7 +52,78 @@ class WorktreeManager:
                     continue
             return "main"
 
-    def create(self, branch_name: str, base_branch: str | None = None) -> Path:
+    @property
+    def _cache_root(self) -> Path:
+        return self.repo_path / ".conductor" / "cache"
+
+    def warm_cache(self, cache_paths: list[str] | None = None) -> list[str]:
+        """Populate the shared dep cache from the main repo.
+
+        For each entry in cache_paths that exists in the main repo and is not
+        already in .conductor/cache/, copy it into the cache. Missing source
+        paths are skipped silently. Returns the list of cache entries warmed
+        this call (newly populated).
+        """
+        if cache_paths is None:
+            cache_paths = list(self.config.cache_paths)
+        if not cache_paths:
+            return []
+        self._cache_root.mkdir(parents=True, exist_ok=True)
+        warmed: list[str] = []
+        for rel in cache_paths:
+            rel = rel.strip("/")
+            if not rel:
+                continue
+            src = self.repo_path / rel
+            dst = self._cache_root / rel
+            if not src.exists():
+                continue
+            if dst.exists():
+                continue
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                if src.is_dir():
+                    shutil.copytree(src, dst, symlinks=True, dirs_exist_ok=False)
+                else:
+                    shutil.copy2(src, dst, follow_symlinks=False)
+            except (OSError, shutil.Error):
+                continue
+            warmed.append(rel)
+        return warmed
+
+    def rebuild_cache(self, cache_paths: list[str] | None = None) -> list[str]:
+        """Wipe .conductor/cache/ and re-warm from the main repo."""
+        if self._cache_root.exists():
+            shutil.rmtree(self._cache_root, ignore_errors=True)
+        return self.warm_cache(cache_paths)
+
+    def _link_cached_paths(self, worktree_path: Path, cache_paths: list[str]) -> None:
+        """Symlink each cached path from .conductor/cache/<rel> into the worktree.
+
+        Skips paths whose source isn't cached or whose target already exists.
+        """
+        for rel in cache_paths:
+            rel = rel.strip("/")
+            if not rel:
+                continue
+            src = self._cache_root / rel
+            if not src.exists():
+                continue
+            target = worktree_path / rel
+            if target.exists() or target.is_symlink():
+                continue
+            target.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                os.symlink(src, target, target_is_directory=src.is_dir())
+            except OSError:
+                continue
+
+    def create(
+        self,
+        branch_name: str,
+        base_branch: str | None = None,
+        cache_paths: list[str] | None = None,
+    ) -> Path:
         """Create a new worktree with its own branch."""
         self.ensure_repo()
         self.worktree_base.mkdir(parents=True, exist_ok=True)
@@ -74,12 +146,26 @@ class WorktreeManager:
                 dst.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(src, dst)
 
+        # Symlink dep cache (opt-in via config.cache_paths)
+        effective_cache = cache_paths if cache_paths is not None else list(self.config.cache_paths)
+        if effective_cache:
+            # Lazy-warm so the first worktree creation populates the cache
+            self.warm_cache(effective_cache)
+            self._link_cached_paths(worktree_path, effective_cache)
+
         return worktree_path
 
-    async def create_async(self, branch_name: str, base_branch: str | None = None) -> Path:
+    async def create_async(
+        self,
+        branch_name: str,
+        base_branch: str | None = None,
+        cache_paths: list[str] | None = None,
+    ) -> Path:
         """Async wrapper for create."""
         loop = asyncio.get_event_loop()
-        return await loop.run_in_executor(None, self.create, branch_name, base_branch)
+        return await loop.run_in_executor(
+            None, self.create, branch_name, base_branch, cache_paths
+        )
 
     def run_setup_script(self, worktree_path: Path) -> str:
         """Run the setup script in a worktree, if configured."""
@@ -178,6 +264,28 @@ class WorktreeManager:
             return result.stdout.strip()
         except WorktreeError:
             return ""
+
+    def has_changes(self, branch_name: str) -> bool:
+        """Return True if the worktree has uncommitted changes."""
+        worktree_path = self.worktree_base / branch_name
+        result = subprocess.run(
+            ["git", "diff", "--quiet", "HEAD"],
+            cwd=worktree_path,
+            capture_output=True,
+        )
+        # exit 0 = no changes; exit 1 = changes; other = error (treat as no)
+        if result.returncode == 1:
+            return True
+        if result.returncode == 0:
+            # Also detect untracked files
+            untracked = subprocess.run(
+                ["git", "ls-files", "--others", "--exclude-standard"],
+                cwd=worktree_path,
+                capture_output=True,
+                text=True,
+            )
+            return bool(untracked.stdout.strip())
+        return False
 
     def create_checkpoint(self, branch_name: str, message: str) -> str:
         """Create a checkpoint commit in the worktree."""
