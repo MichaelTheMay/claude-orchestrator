@@ -19,6 +19,7 @@ _STATUS_COLOR = {
     SessionStatus.DONE: "cyan",
     SessionStatus.ERROR: "red",
     SessionStatus.AWAITING_INPUT: "bold magenta",
+    SessionStatus.MERGE_CONFLICT: "bold red",
 }
 
 
@@ -46,6 +47,7 @@ class WorkspaceListItem(ListItem):
             SessionStatus.DONE: "bold cyan",
             SessionStatus.ERROR: "bold red",
             SessionStatus.AWAITING_INPUT: "bold magenta blink",
+            SessionStatus.MERGE_CONFLICT: "bold red blink",
         }
         style = status_styles.get(ws.status, "")
         high = self.attention_score >= HIGH_ATTENTION_THRESHOLD
@@ -54,12 +56,18 @@ class WorkspaceListItem(ListItem):
         muted = getattr(ws, "muted", False)
         mute_prefix = "[dim]🔇[/] " if muted else ""
 
+        conflict = ws.status == SessionStatus.MERGE_CONFLICT
+
         if awaiting and not muted:
             # Blocked on user — render maximally visible: blinking magenta
             # bell + ALL CAPS name + "[NEEDS YOU]" trailer.
             bullet = "[bold magenta blink]🔔[/] "
             name_render = f"[bold magenta]{ws.name.upper()}[/]"
             trailer = "  [bold magenta blink][NEEDS YOU][/]"
+        elif conflict and not muted:
+            bullet = "[bold red blink]⚠[/] "
+            name_render = f"[bold red]{ws.name.upper()}[/]"
+            trailer = "  [bold red blink][MERGE CONFLICT][/]"
         elif high and not muted:
             bullet_color = _STATUS_COLOR.get(ws.status, "white")
             bullet = f"[{bullet_color}]●[/] "

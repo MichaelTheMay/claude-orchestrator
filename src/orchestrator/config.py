@@ -20,6 +20,10 @@ class RepoConfig:
     pre_merge_todos: list[str] = field(default_factory=list)
     cache_paths: list[str] = field(default_factory=list)
     notifications_enabled: bool = True
+    # When True (default), embedded claude sessions run inside detached tmux
+    # sessions so they survive conductor restarts. Falls back to ephemeral
+    # pty.fork() if tmux is not installed.
+    persistent_sessions: bool = True
 
 
 @dataclass

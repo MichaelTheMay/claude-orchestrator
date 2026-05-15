@@ -17,6 +17,7 @@ class SessionStatus(Enum):
     DONE = "done"
     ERROR = "error"
     AWAITING_INPUT = "awaiting_input"  # claude needs human input — urgent
+    MERGE_CONFLICT = "merge_conflict"  # merge into base left conflicts — needs human
 
 
 @dataclass
@@ -62,6 +63,7 @@ class Workspace:
             SessionStatus.DONE: "+",
             SessionStatus.ERROR: "!",
             SessionStatus.AWAITING_INPUT: "🔔",
+            SessionStatus.MERGE_CONFLICT: "⚠",
         }
         return icons.get(self.status, "?")
 

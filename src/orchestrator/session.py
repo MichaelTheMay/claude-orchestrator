@@ -89,6 +89,34 @@ class SessionManager:
             except Exception:
                 continue
 
+        # Re-adopt any persistent tmux sessions that survived our last exit.
+        # If a tmux session named `conductor-<branch>-<hash>` exists for a
+        # workspace we just loaded, mark it RUNNING — the user can reattach
+        # by selecting the workspace and clicking Start.
+        self._rehydrate_tmux_status()
+
+    def _rehydrate_tmux_status(self) -> None:
+        from . import tmux as tmux_mod
+        if not tmux_mod.has_tmux():
+            return
+        try:
+            live = set(tmux_mod.list_sessions())
+        except Exception:
+            return
+        if not live:
+            return
+        for ws in self.workspaces.values():
+            name = tmux_mod.session_name(self.worktree_mgr.repo_path, ws.branch)
+            if name in live:
+                # Don't override AWAITING_INPUT / MERGE_CONFLICT — those are
+                # still the most urgent thing to surface. Just bump anything
+                # that came back as IDLE up to RUNNING so the sidebar reflects
+                # reality.
+                if ws.status == SessionStatus.IDLE:
+                    ws.status = SessionStatus.RUNNING
+                    ws.last_status_change = time.time()
+                    self._persist_workspace(ws)
+
     # ── State persistence ──────────────────────────────────────────────
 
     @staticmethod
@@ -203,6 +231,21 @@ class SessionManager:
                     urgency="critical",
                 )
                 self.notifier.play_sound("error")  # use the distinct urgent sound
+        # Same escalation for merge conflicts — they're equally blocking.
+        if status == SessionStatus.MERGE_CONFLICT and prev != SessionStatus.MERGE_CONFLICT:
+            try:
+                import sys as _sys
+                _sys.stderr.write("\a")
+                _sys.stderr.flush()
+            except Exception:
+                pass
+            if self.notifications_enabled:
+                self.notifier.notify(
+                    "Merge conflict",
+                    f"{ws.name} has conflicts — resolve or abort",
+                    urgency="critical",
+                )
+                self.notifier.play_sound("error")
         # Notification + sound on transition from RUNNING
         if prev == SessionStatus.RUNNING and self.notifications_enabled:
             if status == SessionStatus.DONE:
@@ -532,8 +575,47 @@ class SessionManager:
     def get_status(self, name: str) -> str:
         return self.worktree_mgr.get_status(name)
 
-    def merge(self, name: str) -> str:
-        return self.worktree_mgr.merge_to_base(name)
+    def merge(self, name: str):
+        """Attempt a merge and update workspace status based on outcome.
+
+        Returns the MergeResult so the UI can drive next steps (modal,
+        toast, etc).
+        """
+        from .worktree import MergeResult  # local import to avoid cycle issues
+        ws = self.workspaces.get(name)
+        result: MergeResult = self.worktree_mgr.merge_to_base(name)
+        if ws is not None:
+            if result.success:
+                # Mark DONE so attention drops it.
+                self._set_status(ws, SessionStatus.DONE)
+                ws.last_viewed_at = time.time()
+            elif result.conflicts:
+                # Push to front via attention pipeline.
+                self._set_status(ws, SessionStatus.MERGE_CONFLICT)
+            # Pre-flight failures (aborted=True without conflicts) leave
+            # status untouched — nothing happened that needs attention.
+            self._persist_workspace(ws)
+        return result
+
+    def abort_merge(self, name: str):
+        from .worktree import MergeResult  # local import
+        ws = self.workspaces.get(name)
+        result: MergeResult = self.worktree_mgr.abort_merge()
+        if ws is not None and ws.status == SessionStatus.MERGE_CONFLICT and result.success:
+            # Conflict cleared; drop back to IDLE so the user can decide next steps.
+            self._set_status(ws, SessionStatus.IDLE)
+            self._persist_workspace(ws)
+        return result
+
+    def complete_merge(self, name: str):
+        from .worktree import MergeResult  # local import
+        ws = self.workspaces.get(name)
+        result: MergeResult = self.worktree_mgr.complete_merge(name)
+        if ws is not None and result.success:
+            self._set_status(ws, SessionStatus.DONE)
+            ws.last_viewed_at = time.time()
+            self._persist_workspace(ws)
+        return result
 
     def get_file_changes(self, name: str) -> list[dict]:
         return self.worktree_mgr.get_file_changes(name)
