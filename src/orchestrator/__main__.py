@@ -72,6 +72,11 @@ def main() -> None:
         help="List DONE/ERROR workspaces with sizes and emit `git worktree remove` commands (read-only)",
     )
     parser.add_argument(
+        "--list-templates",
+        action="store_true",
+        help="List prompt templates from ~/.config/conductor/prompts.json",
+    )
+    parser.add_argument(
         "--cost",
         action="store_true",
         help="Print per-workspace token/cost summary from .conductor/telemetry.json and exit",
@@ -128,6 +133,12 @@ def main() -> None:
         sys.exit(1)
 
     config_path = Path(args.config) if args.config else None
+
+    if args.list_templates:
+        from .templates import format_template_list, load_templates
+
+        sys.stdout.write(format_template_list(load_templates()))
+        return
 
     if args.cost:
         from .cost_report import format_cost_report, load_telemetry
