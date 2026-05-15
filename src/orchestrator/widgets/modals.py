@@ -158,8 +158,15 @@ class NewSessionModal(ModalScreen[NewSessionConfig | None]):
     @on(Button.Pressed, "#ns-create")
     @on(Input.Submitted, "#ns-name")
     def _create(self) -> None:
+        from ..naming import validate_workspace_name
+
         name = self.query_one("#ns-name", Input).value.strip()
-        if not name:
+        err = validate_workspace_name(name)
+        if err:
+            try:
+                self.app.notify(f"Invalid name: {err}", severity="error")
+            except Exception:
+                pass
             return
         cfg = NewSessionConfig(
             name=name,
