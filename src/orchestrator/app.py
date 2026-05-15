@@ -375,6 +375,8 @@ class ConductorApp(App):
         Binding("question_mark", "help", "Help", priority=True),
         Binding("ctrl+k", "quick_switch", "Quick switch", priority=True),
         Binding("y", "yank_prompt", "Yank prompt", priority=True),
+        Binding("b", "yank_branch", "Yank branch name", priority=True),
+        Binding("P", "yank_path", "Yank worktree path", priority=True),
         Binding("U", "mute_all_idle", "Mute all idle", priority=True),
         Binding("q", "quit", "Quit"),
     ]
@@ -1146,8 +1148,6 @@ class ConductorApp(App):
 
     def action_yank_prompt(self) -> None:
         """Copy the selected workspace's prompt to the system clipboard."""
-        from .clipboard import copy_to_clipboard
-
         ws = self.session_mgr.workspaces.get(self._selected)
         if ws is None:
             self.notify("Select a workspace first", severity="warning")
@@ -1156,8 +1156,27 @@ class ConductorApp(App):
         if not prompt:
             self.notify("No prompt to copy on this workspace", severity="warning")
             return
-        if copy_to_clipboard(prompt):
-            self.notify(f"Copied prompt ({len(prompt)} chars)")
+        self._yank(prompt, label=f"prompt ({len(prompt)} chars)")
+
+    def action_yank_branch(self) -> None:
+        ws = self.session_mgr.workspaces.get(self._selected)
+        if ws is None:
+            self.notify("Select a workspace first", severity="warning")
+            return
+        self._yank(ws.branch, label=f"branch '{ws.branch}'")
+
+    def action_yank_path(self) -> None:
+        ws = self.session_mgr.workspaces.get(self._selected)
+        if ws is None:
+            self.notify("Select a workspace first", severity="warning")
+            return
+        self._yank(str(ws.worktree_path), label="worktree path")
+
+    def _yank(self, text: str, label: str) -> None:
+        from .clipboard import copy_to_clipboard
+
+        if copy_to_clipboard(text):
+            self.notify(f"Copied {label}")
         else:
             self.notify(
                 "No clipboard tool found (install wl-clipboard or xclip)",

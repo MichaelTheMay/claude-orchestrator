@@ -54,6 +54,11 @@ def main() -> None:
         help="With --status: compute and include disk usage per workspace (slow on large worktrees)",
     )
     parser.add_argument(
+        "--cleanup-suggest",
+        action="store_true",
+        help="List DONE/ERROR workspaces with sizes and emit `git worktree remove` commands (read-only)",
+    )
+    parser.add_argument(
         "-V", "--version",
         action="version",
         version="%(prog)s 0.1.0",
@@ -85,6 +90,10 @@ def main() -> None:
 
     config_path = Path(args.config) if args.config else None
 
+    if args.cleanup_suggest:
+        _print_cleanup(repo_path, config_path)
+        return
+
     if args.status:
         _print_status(
             repo_path,
@@ -98,6 +107,27 @@ def main() -> None:
     from .app import ConductorApp
     app = ConductorApp(repo_path=repo_path, config_path=config_path)
     app.run()
+
+
+def _print_cleanup(repo_path: Path, config_path: Path | None) -> None:
+    from .cleanup import format_cleanup_suggestions
+    from .config import Config, RepoConfig
+    from .disk import workspace_size
+    from .session import SessionManager
+    from .worktree import WorktreeManager
+
+    config = Config.load(config_path)
+    repo_config = config.repos.get(
+        repo_path.name,
+        RepoConfig(path=str(repo_path), default_branch="main"),
+    )
+    worktree_mgr = WorktreeManager(repo_path, repo_config)
+    session_mgr = SessionManager(worktree_mgr, config)
+    session_mgr.load_workspaces()
+
+    workspaces = list(session_mgr.workspaces.values())
+    sizes = {ws.name: workspace_size(ws.worktree_path) for ws in workspaces}
+    sys.stdout.write(format_cleanup_suggestions(workspaces, sizes=sizes))
 
 
 def _print_status(
