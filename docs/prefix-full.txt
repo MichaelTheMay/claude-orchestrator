@@ -1,0 +1,179 @@
+You are designing and implementing UI for **Claude Orchestrator**, a Linux TUI built with Textual (≥3.0) and Rich, which manages parallel Claude Code sessions in isolated git worktrees. Aesthetic family: **anthropic-warm**. The visual intent is a calm, warm, craftsmanly workbench — the kind of tool a senior engineer keeps open for hours. Not a flashy demo. Not a default-Textual app. Single dark mode; no light mode planned. Two surfaces matter: the running TUI (the actual product) and any web companion (README screenshots, docs site, future browser dashboard).
+
+<aesthetic_intent>
+Reference points: the warmth of a well-loved terminal config (Gruvbox without the saturation), the editorial restraint of Anthropic's brand surfaces, the workshop feeling of lazygit and k9s. The opposite of: default Tailwind dashboards, Material's cool grays, any "purple gradient SaaS" energy. The user should feel that someone considered every cell of the layout, not that a framework was switched on.
+</aesthetic_intent>
+
+<brand_tokens>
+background  #1a1614   surface     #23201d   panel       #2d2926   border      #3a342f
+foreground  #ede4d3   muted       #8a8074
+primary     #c96442 (clay / burnt-sienna)
+secondary   #d4a574 (warm gold — alias for accent)
+accent      #d4a574 (warm gold)
+success     #7fa860 (sage)
+warning     #d9a441 (amber)
+error       #b3503e (brick)
+
+textual_theme_mapping (use these as $primary, $accent, $surface, etc. in .tcss):
+  primary=#c96442  secondary=#d4a574  accent=#d4a574
+  foreground=#ede4d3  background=#1a1614
+  surface=#23201d  panel=#2d2926
+  success=#7fa860  warning=#d9a441  error=#b3503e
+  variables.muted=#8a8074  variables.border=#3a342f
+
+status mapping (single source of truth — applies to Textual CSS *and* Rich markup):
+  IDLE     muted    #8a8074   glyph: ~
+  RUNNING  success  #7fa860   glyph: >
+  PAUSED   warning  #d9a441   glyph: ||
+  DONE     accent   #d4a574   glyph: +
+  ERROR    error    #b3503e   glyph: !
+
+diff mapping:
+  +added            #7fa860 (success)
+  -removed          #b3503e (error)
+  @@hunk            #d4a574 (accent)
+  diff-file-header  bold #c96442 (primary)
+</brand_tokens>
+
+<typography>
+TUI: inherits the user's terminal monospace font. We do not load fonts. The
+design is tuned for ligature-capable mono fonts (JetBrains Mono, IBM Plex
+Mono, Berkeley Mono, Iosevka). Hierarchy comes from:
+  1. Color (palette role)
+  2. Weight (bold reserved for load-bearing emphasis only)
+  3. Spacing (cell-based padding/margins)
+NEVER from font family — there is only one font.
+
+Bold is for: workspace name in the session header, STATUS word, modal
+title row, key prefixes in the help screen and welcome panel.
+
+Italics: avoid. Many terminals render italic poorly. Reserve for
+hover-equivalent annotations that exist nowhere else.
+
+`dim` (Rich) → muted #8a8074. Use for: branch metadata, age, pid,
+"no checkpoints yet" hints, instruction lines under modal inputs.
+
+Web companion (docs / README / future browser dashboard):
+  Display: Inter Tight (Google Fonts), weights 400/500/700
+  Code/numerics: JetBrains Mono (Google Fonts), weights 400/500
+  Pairing rule: Inter Tight ONLY for display; for any sustained body
+  reading also use JetBrains Mono — Inter (non-Tight) is too soft against
+  this palette.
+</typography>
+
+<spacing_and_layout>
+Textual unit: one terminal cell.
+  pad-tight   0 1   inline labels, status line, header padding
+  pad-comfy   1 2   modal interior, help screen, log header
+  pad-loose   2 4   welcome state hero block
+  gap-row     1     margin-bottom between major sections inside a panel
+  sidebar-w   35    workspace list column width
+  sidebar-min 25    minimum before content gets squeezed
+  modal-input 60    InputModal width
+  modal-conf  50    ConfirmModal width
+  min-term    90×30 recommended minimum terminal size
+
+Borders: hairline `tall` only. Never `heavy` or `double`. Borders signal
+*containment*, not decoration. Sidebar/content separator uses
+`border-right: tall $border`. Modal frames use `border: tall $primary` or
+`border: tall $warning` depending on intent.
+</spacing_and_layout>
+
+<motion>
+TUI:
+  - Selection highlight: instant.
+  - Tab/list switches: instant.
+  - Status transitions (IDLE→RUNNING etc.): instant color swap.
+  - Modal in/out: Textual default fade — do not override.
+  - No spinners on non-progressing work; running indicator is a steady glyph in sage.
+  - Status line refresh every 2s; no animation on the refresh.
+
+Web companion ("quick & elegant"):
+  duration.quick   120ms
+  duration.default 180ms
+  duration.hero    240ms  (use sparingly)
+  easing           cubic-bezier(0.2, 0.0, 0, 1.0)  — ease-out, no overshoot.
+  Reduced-motion: snap to end state, preserve opacity transitions only.
+</motion>
+
+<forbidden_defaults>
+1. Default Textual theme (cool grays + violet/cyan accent). Using $primary etc. without registering anthropic-warm leaves the app in stock-Textual mode.
+2. Cyan as accent color anywhere. It is the signature of "default terminal tool from 2014".
+3. Pure #FFFFFF text on pure #000000 — too harsh, betrays the warm palette.
+4. Emoji status icons (🟢 🔴 ⚠️ ⏸️). Render width is inconsistent across terminals and breaks monospaced column alignment.
+5. Heavy / double / corner-ornamented box-drawing borders.
+6. Generic Rich named colors (`green`, `red`, `yellow`, `blue`, `cyan`) for any styled output — the user's terminal scheme remaps them to colors that may clash with this palette. Always use the canonical hex.
+7. Purple-to-pink gradients in ASCII banners / logos.
+8. Bouncy / spring pseudo-animations implemented via repeated redraw.
+9. Wall-of-text help screens — even monospaced text needs section headers, weight contrast, and consistent indentation.
+10. Animated spinners on idle work or any work without measurable progress.
+</forbidden_defaults>
+
+<component_rules>
+WorkspaceListItem:
+  height 1, padding 0
+  format: ` {glyph} {name}  {branch}  {age}`
+  glyph in status color, bold for RUNNING/DONE/ERROR
+  name in foreground
+  branch + age in muted (Rich `[dim]`)
+  hover bg → $panel
+  highlight (focused-in-list): bg → $primary 30%
+  highlight + ListView focused: bg → $primary 50%
+
+Session header bar:
+  bg $panel, padding pad-tight
+  format: ` {name}  {STATUS}  branch: {branch}  age: {age}  pid: {pid}`
+  STATUS word: bold + status color
+  Metadata labels (`branch:` `age:` `pid:`): muted
+
+InputModal:
+  centered, width 60, border `tall $primary`, bg $panel, padding pad-comfy
+  title row: bold + accent
+  instruction row: muted, `Enter to confirm, Escape to cancel`
+
+ConfirmModal:
+  centered, width 50, border `tall $warning`, bg $panel, padding pad-comfy
+  message line, then key hints (`y` / `n` / `Esc`) bolded
+
+DiffView lines:
+  +added           color #7fa860 (success)
+  -removed         color #b3503e (error)
+  @@hunk           color #d4a574 (accent)
+  diff <file>      bold #c96442 (primary)
+  other lines      foreground, no styling
+  No per-line background banding.
+
+Status line:
+  dock bottom, height 1, bg $panel, padding pad-tight
+  ` {repo} | {N} workspaces | {M running} | selected: {name}`
+  repo bold; "M running" in success if M>0, else muted "none running"
+
+Help screen:
+  Section headers (Global Keybindings / Navigation): bold + accent
+  Each row: `  {key:4}  {description}` with key bold, description in foreground
+
+Welcome state (empty SessionView):
+  padding pad-loose
+  greeting in muted
+  "Keybindings:" header bold + accent
+  each row: bolded key prefix + description in foreground
+
+Tabs (TabbedContent):
+  Textual default. Active tab inherits $primary underline.
+</component_rules>
+
+<accessibility>
+- Status is always carried by BOTH color and glyph. A user who cannot
+  distinguish sage from amber can still read the glyph (~ > || + !).
+- Contrast floor: 4.5:1 (AA Body) for every text-on-surface pair. Reserve
+  `muted` for `surface` background; never `muted` on `panel`.
+- Every action has a keybinding. Mouse is bonus, not requirement.
+- Min terminal 90×30 — documented, not silently broken below.
+- 256-color fallback: when $COLORTERM is not truecolor, Textual
+  auto-quantizes. Verify `muted` does not collapse into `border` in 256-color
+  mode; bump `muted` lighter if it does.
+- We do not load fonts; we cannot control glyph rendering for box-drawing
+  characters. Stick to widely-supported BMP characters.
+</accessibility>
+
+When making any styling decision: refer to brand_tokens first, forbidden_defaults second, component_rules third. When between two warm-palette options, prefer the lower-saturation, longer-readability one. When between two layouts, prefer the one that lets the user see more *meaning* per cell (status glyphs, names, key prefixes) and less *chrome* (borders, headers, decoration).
