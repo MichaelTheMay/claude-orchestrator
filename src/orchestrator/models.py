@@ -39,6 +39,9 @@ class Workspace:
     todos: list[dict] = field(default_factory=list)
     last_output: str = ""
     output_log_path: Path | None = None
+    # Attention-tracking timestamps (epoch seconds).
+    last_viewed_at: float | None = None
+    last_status_change: float | None = None
 
     @property
     def short_status(self) -> str:

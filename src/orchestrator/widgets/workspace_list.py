@@ -7,7 +7,18 @@ from textual.reactive import reactive
 from textual.widget import Widget
 from textual.widgets import Label, ListItem, ListView, Static
 
+from ..attention import HIGH_ATTENTION_THRESHOLD, compute_attention
 from ..models import SessionStatus, Workspace
+
+
+# Status-color → bullet color mapping for the leading attention bullet.
+_STATUS_COLOR = {
+    SessionStatus.IDLE: "dim white",
+    SessionStatus.RUNNING: "green",
+    SessionStatus.PAUSED: "yellow",
+    SessionStatus.DONE: "cyan",
+    SessionStatus.ERROR: "red",
+}
 
 
 class WorkspaceSelected(Message):
@@ -20,9 +31,10 @@ class WorkspaceSelected(Message):
 class WorkspaceListItem(ListItem):
     """A single workspace entry in the list."""
 
-    def __init__(self, workspace: Workspace) -> None:
+    def __init__(self, workspace: Workspace, attention_score: int = 0) -> None:
         super().__init__()
         self.workspace = workspace
+        self.attention_score = attention_score
 
     def compose(self) -> ComposeResult:
         ws = self.workspace
@@ -34,8 +46,19 @@ class WorkspaceListItem(ListItem):
             SessionStatus.ERROR: "bold red",
         }
         style = status_styles.get(ws.status, "")
+        high = self.attention_score >= HIGH_ATTENTION_THRESHOLD
+
+        if high:
+            bullet_color = _STATUS_COLOR.get(ws.status, "white")
+            bullet = f"[{bullet_color}]●[/] "
+            name_render = f"[bold]{ws.name}[/]"
+        else:
+            bullet = "  "
+            name_render = ws.name
+
         yield Static(
-            f" [{style}]{ws.short_status}[/] {ws.name}  [dim]{ws.branch}[/]  [dim]{ws.age}[/]",
+            f" {bullet}[{style}]{ws.short_status}[/] {name_render}  "
+            f"[dim]{ws.branch}[/]  [dim]{ws.age}[/]",
             markup=True,
         )
 
@@ -43,17 +66,17 @@ class WorkspaceListItem(ListItem):
 class WorkspaceListView(ListView):
     """ListView for workspaces."""
 
-    def __init__(self, workspaces: dict[str, Workspace]) -> None:
+    def __init__(self, items: list[tuple[Workspace, int]]) -> None:
         super().__init__(id="ws-listview")
-        self.workspaces = workspaces
+        self._items = items
 
     def compose(self) -> ComposeResult:
-        for ws in self.workspaces.values():
-            yield WorkspaceListItem(ws)
+        for ws, score in self._items:
+            yield WorkspaceListItem(ws, attention_score=score)
 
 
 class WorkspaceList(Widget):
-    """Sidebar listing all workspaces."""
+    """Sidebar listing all workspaces, sorted by attention score (desc)."""
 
     workspaces: reactive[dict[str, Workspace]] = reactive(dict, recompose=True)
 
@@ -61,10 +84,22 @@ class WorkspaceList(Widget):
         yield Label(" WORKSPACES ", id="ws-header")
         if not self.workspaces:
             yield Static("  [dim]No workspaces yet.[/]\n  Press [bold]n[/] to create one.", markup=True)
-        else:
-            yield WorkspaceListView(self.workspaces)
+            return
+
+        # Compute attention scores and sort descending; stable order on ties
+        # preserves insertion order so the sidebar doesn't jitter randomly.
+        scored = [(ws, compute_attention(ws).score) for ws in self.workspaces.values()]
+        scored.sort(key=lambda t: t[1], reverse=True)
+        yield WorkspaceListView(scored)
 
     def on_list_view_selected(self, event: ListView.Selected) -> None:
         item = event.item
         if isinstance(item, WorkspaceListItem):
             self.post_message(WorkspaceSelected(item.workspace.name))
+
+    def count_high_attention(self) -> int:
+        return sum(
+            1
+            for ws in self.workspaces.values()
+            if compute_attention(ws).score >= HIGH_ATTENTION_THRESHOLD
+        )

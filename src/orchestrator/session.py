@@ -111,6 +111,11 @@ class SessionManager:
                     ws.status = SessionStatus(last_status.lower())
                 except ValueError:
                     pass
+        # Attention-tracking timestamps
+        for fld in ("last_viewed_at", "last_status_change"):
+            val = saved.get(fld)
+            if isinstance(val, (int, float)) and getattr(ws, fld) is None:
+                setattr(ws, fld, float(val))
 
     def adopt_workspace(self, ws: Workspace) -> Workspace:
         """Register a workspace, merging any saved state on top."""
@@ -133,9 +138,20 @@ class SessionManager:
                 todos=list(ws.todos),
                 created_at=ws.created_at,
                 last_status=ws.status.name,
+                last_viewed_at=ws.last_viewed_at,
+                last_status_change=ws.last_status_change,
             )
         except OSError:
             pass
+
+    def mark_viewed(self, name: str) -> None:
+        """Record that the user opened this workspace's view (drops attention score)."""
+        import time as _t
+        ws = self.workspaces.get(name)
+        if ws is None:
+            return
+        ws.last_viewed_at = _t.time()
+        self._persist_workspace(ws)
 
     def add_todo(self, name: str, text: str, done: bool = False) -> bool:
         ws = self.workspaces.get(name)
@@ -155,6 +171,8 @@ class SessionManager:
 
     def _set_status(self, ws: Workspace, status: SessionStatus) -> None:
         prev = ws.status
+        if prev != status:
+            ws.last_status_change = time.time()
         ws.status = status
         self._persist_workspace(ws)
         # Notification + sound on transition from RUNNING

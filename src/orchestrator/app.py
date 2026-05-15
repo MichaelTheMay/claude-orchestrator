@@ -424,10 +424,16 @@ class ConductorApp(App):
             pass
 
     def _update_status_line(self) -> None:
+        from .attention import HIGH_ATTENTION_THRESHOLD, compute_attention
         total = len(self.session_mgr.workspaces)
         running = sum(
             1 for ws in self.session_mgr.workspaces.values()
             if ws.status == SessionStatus.RUNNING
+        )
+        needs_attention = sum(
+            1
+            for ws in self.session_mgr.workspaces.values()
+            if compute_attention(ws).score >= HIGH_ATTENTION_THRESHOLD
         )
         try:
             status = self.query_one("#status-line", Static)
@@ -436,6 +442,8 @@ class ConductorApp(App):
                 f"{total} workspace{'s' if total != 1 else ''}",
                 f"[green]{running} running[/]" if running else "[dim]none running[/]",
             ]
+            if needs_attention:
+                parts.append(f"[bold yellow]⚠ {needs_attention} need attention[/]")
             if self._selected:
                 parts.append(f"[bold]selected:[/] {self._selected}")
                 stats = self.session_mgr.telemetry.workspace_stats(self._selected)
@@ -460,6 +468,8 @@ class ConductorApp(App):
         if ws:
             sv = self.query_one(SessionView)
             sv.workspace = ws
+        # Mark as viewed so its attention score drops.
+        self.session_mgr.mark_viewed(event.name)
 
     # ── Actions ────────────────────────────────────────────────────────
 
