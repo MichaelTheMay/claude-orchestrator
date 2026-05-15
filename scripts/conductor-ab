@@ -1,0 +1,138 @@
+#!/usr/bin/env bash
+# conductor-ab: A/B-test the master branch against another local branch.
+#
+# Spins up two cached per-branch worktrees (each with its own .venv) and
+# opens both versions of the conductor TUI side-by-side in tmux panes.
+# Cached worktrees + venvs are reused on subsequent runs — no
+# `source venv/bin/activate` ever needed.
+#
+# Usage:
+#   conductor-ab [TARGET_REPO]      # TARGET_REPO defaults to $PWD
+#   conductor-ab -r                 # refresh: pull latest tips before running
+#   conductor-ab -b BRANCH ...      # skip the wizard, compare against BRANCH
+#   conductor-ab -h                 # help
+#
+# Env:
+#   CONDUCTOR_SRC    Path to the conductor source repo
+#                    (default: autodetected from this script's location).
+#   CONDUCTOR_CACHE  Cache dir for per-branch worktrees+venvs
+#                    (default: ~/.cache/conductor-ab).
+#   CONDUCTOR_BASE   Base branch to compare against (default: master).
+
+set -euo pipefail
+
+usage() {
+  sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//'
+  exit "${1:-0}"
+}
+
+REFRESH=0
+PRESELECT=""
+while getopts ":rb:h" opt; do
+  case "$opt" in
+    r) REFRESH=1 ;;
+    b) PRESELECT="$OPTARG" ;;
+    h) usage 0 ;;
+    \?) echo "Unknown flag: -$OPTARG" >&2; usage 2 ;;
+  esac
+done
+shift $((OPTIND - 1))
+
+SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
+SRC="${CONDUCTOR_SRC:-$(cd "$SCRIPT_DIR/.." && pwd)}"
+CACHE="${CONDUCTOR_CACHE:-$HOME/.cache/conductor-ab}"
+BASE_BRANCH="${CONDUCTOR_BASE:-master}"
+TARGET="${1:-$PWD}"
+TARGET="$(realpath "$TARGET")"
+
+die() { echo "Error: $*" >&2; exit 1; }
+log() { printf '  %s\n' "$*" >&2; }
+
+command -v tmux >/dev/null 2>&1 || die "tmux is required (sudo apt install tmux)"
+command -v python3 >/dev/null 2>&1 || die "python3 is required"
+[[ -d "$SRC/.git" ]] || die "not a git repo at $SRC (set CONDUCTOR_SRC)"
+[[ -d "$TARGET/.git" || -f "$TARGET/.git" ]] || die "target is not a git repo: $TARGET"
+
+cd "$SRC"
+
+# Verify base branch exists.
+git rev-parse --verify "$BASE_BRANCH" >/dev/null 2>&1 \
+  || die "base branch '$BASE_BRANCH' not found (set CONDUCTOR_BASE)"
+
+# Build list of comparable branches (exclude base + remotes).
+mapfile -t BRANCHES < <(
+  git for-each-ref --format='%(refname:short)' refs/heads/ \
+    | grep -v "^${BASE_BRANCH}\$" || true
+)
+
+[[ ${#BRANCHES[@]} -gt 0 ]] || die "no non-${BASE_BRANCH} branches found"
+
+# Resolve the branch to compare against.
+PICK=""
+if [[ -n "$PRESELECT" ]]; then
+  for b in "${BRANCHES[@]}"; do
+    [[ "$b" == "$PRESELECT" ]] && { PICK="$b"; break; }
+  done
+  [[ -n "$PICK" ]] || die "branch '$PRESELECT' not in: ${BRANCHES[*]}"
+elif command -v fzf >/dev/null 2>&1; then
+  PICK=$(printf '%s\n' "${BRANCHES[@]}" \
+    | fzf --prompt="Compare ${BASE_BRANCH} vs: " --height=40% --reverse --no-multi)
+else
+  echo "Compare ${BASE_BRANCH} vs which branch?" >&2
+  PS3="Pick a number: "
+  select b in "${BRANCHES[@]}"; do
+    [[ -n "${b:-}" ]] && { PICK="$b"; break; }
+  done
+fi
+[[ -n "$PICK" ]] || die "no branch selected"
+
+prepare_side() {
+  local branch="$1"
+  local dest="$CACHE/$branch"
+
+  if [[ ! -d "$dest/.git" && ! -f "$dest/.git" ]]; then
+    log "Creating worktree for '$branch' at $dest"
+    mkdir -p "$(dirname "$dest")"
+    # --detach so we don't conflict with the same branch being checked
+    # out in the source repo (a branch can only live in one worktree).
+    git -C "$SRC" worktree add --detach "$dest" "$branch" >/dev/null
+  elif [[ "$REFRESH" -eq 1 ]]; then
+    log "Refreshing '$branch' worktree to latest tip"
+    git -C "$dest" fetch --quiet "$SRC" "$branch" 2>/dev/null || true
+    git -C "$dest" checkout --detach --quiet "$branch"
+  else
+    log "Reusing worktree at $dest"
+  fi
+
+  if [[ ! -x "$dest/.venv/bin/conductor" ]]; then
+    log "Installing $branch into $dest/.venv (one-time, ~10s)"
+    python3 -m venv "$dest/.venv"
+    "$dest/.venv/bin/pip" install --quiet --upgrade pip
+    "$dest/.venv/bin/pip" install --quiet -e "$dest"
+  fi
+}
+
+echo "── Preparing left  pane: $BASE_BRANCH" >&2
+prepare_side "$BASE_BRANCH"
+echo "── Preparing right pane: $PICK" >&2
+prepare_side "$PICK"
+
+LEFT="$CACHE/$BASE_BRANCH/.venv/bin/conductor"
+RIGHT="$CACHE/$PICK/.venv/bin/conductor"
+
+# Sanity check.
+[[ -x "$LEFT"  ]] || die "left  conductor missing at $LEFT"
+[[ -x "$RIGHT" ]] || die "right conductor missing at $RIGHT"
+
+SESSION="conductor-ab-$$"
+
+# Pane commands wrap conductor so that on exit the user sees which side
+# closed, instead of an instant pane death.
+left_cmd="echo '── LEFT  : ${BASE_BRANCH} ──'; '$LEFT' '$TARGET'; echo; echo 'left pane exited; press enter'; read"
+right_cmd="echo '── RIGHT : ${PICK} ──'; '$RIGHT' '$TARGET'; echo; echo 'right pane exited; press enter'; read"
+
+tmux new-session  -d -s "$SESSION" "$left_cmd"
+tmux split-window -h -t "$SESSION" "$right_cmd"
+tmux set-option   -t "$SESSION" mouse on
+tmux select-pane  -t "$SESSION":0.0
+tmux attach       -t "$SESSION"
