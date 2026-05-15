@@ -16,6 +16,9 @@ class SessionView(Widget):
     """Displays details and output for the selected workspace."""
 
     workspace: reactive[Workspace | None] = reactive(None, recompose=True)
+    # Track what's already written to the output log per workspace, so refreshes
+    # only append the new tail rather than duplicating the entire buffer.
+    _output_written: dict[str, int] = {}
 
     def compose(self) -> ComposeResult:
         ws = self.workspace
@@ -88,13 +91,35 @@ class SessionView(Widget):
             with TabPane("Cost", id="tab-cost"):
                 yield Static(self._render_cost(ws), markup=True, id="cost-panel")
 
-    def update_output(self, text: str) -> None:
-        """Append text to the output log."""
+    def update_output(self, full_output: str) -> None:
+        """Sync the RichLog with the workspace's full output buffer.
+
+        Only the new tail (since last call) is appended; on workspace switch
+        the log is cleared and the entire buffer is written once.
+        """
+        ws = self.workspace
+        if ws is None:
+            return
         try:
             log = self.query_one("#output-log", RichLog)
-            log.write(text)
         except Exception:
-            pass
+            return
+        key = ws.branch
+        already = self._output_written.get(key, 0)
+        if already > len(full_output):
+            # Buffer was truncated (rotation); reset.
+            log.clear()
+            already = 0
+        new_tail = full_output[already:]
+        if new_tail:
+            log.write(new_tail)
+            self._output_written[key] = len(full_output)
+
+    def watch_workspace(self, old: Workspace | None, new: Workspace | None) -> None:
+        """When the selected workspace changes, reset the per-workspace write cursor."""
+        if new is None:
+            return
+        self._output_written.pop(new.branch, None)
 
     def _render_cost(self, ws: Workspace) -> str:
         """Render the Cost tab body for a workspace."""

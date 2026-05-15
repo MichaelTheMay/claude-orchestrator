@@ -9,12 +9,14 @@ from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
 from textual.screen import ModalScreen
-from textual.widgets import Footer, Header, Input, Label, Static, TextArea
+from textual.widgets import Button, Footer, Header, Input, Label, Static, TextArea
 
 from .config import Config, RepoConfig
+from .github import GitHubStats, fetch_stats
 from .models import SessionStatus, Workspace
 from .session import SessionManager
 from .widgets.diff_view import DiffView
+from .widgets.modals import NewSessionConfig, NewSessionModal, ProjectPickerModal
 from .widgets.session_view import SessionView
 from .widgets.workspace_list import WorkspaceList, WorkspaceSelected
 from .worktree import WorktreeManager
@@ -287,6 +289,26 @@ class ConductorApp(App):
         height: 1;
         padding: 0;
     }
+
+    #gh-bar {
+        height: 3;
+        padding: 0 1;
+        background: $panel;
+        color: $text;
+        border-bottom: tall $primary-background;
+    }
+
+    #action-bar {
+        height: 3;
+        padding: 0 1;
+        background: $surface;
+        border-bottom: tall $primary-background;
+    }
+
+    #action-bar Button {
+        margin-right: 1;
+        min-width: 12;
+    }
     """
 
     BINDINGS = [
@@ -304,6 +326,8 @@ class ConductorApp(App):
         Binding("o", "view_output", "Output", priority=True),
         Binding("f", "view_files", "Files", priority=True),
         Binding("R", "rebuild_cache", "Rebuild Cache", priority=True),
+        Binding("O", "open_project", "Open project", priority=True),
+        Binding("plus", "new_session_popup", "New session", priority=True),
         Binding("question_mark", "help", "Help", priority=True),
         Binding("q", "quit", "Quit"),
     ]
@@ -321,9 +345,16 @@ class ConductorApp(App):
         self.repo_config = repo_config
         self.session_mgr = SessionManager(self.worktree_mgr, self.config)
         self._selected: str | None = None
+        self._gh_stats: GitHubStats | None = None
 
     def compose(self) -> ComposeResult:
         yield Header()
+        yield Static("  [dim]Loading GitHub stats…[/]", markup=True, id="gh-bar")
+        with Horizontal(id="action-bar"):
+            yield Button("+ New", id="btn-new", variant="primary")
+            yield Button("▶ Start", id="btn-start", variant="success")
+            yield Button("■ Stop", id="btn-stop", variant="warning")
+            yield Button("📁 Open project", id="btn-open", variant="default")
         with Horizontal(id="main-container"):
             with Vertical(id="sidebar"):
                 yield WorkspaceList()
@@ -335,6 +366,8 @@ class ConductorApp(App):
     def on_mount(self) -> None:
         self._update_status_line()
         self._start_refresh_timer()
+        # Load GitHub stats for the initial repo (non-blocking).
+        self._load_github_stats()
 
     def _start_refresh_timer(self) -> None:
         self.set_interval(2.0, self._periodic_refresh)
@@ -682,3 +715,88 @@ class ConductorApp(App):
             )
         except Exception as e:
             self.notify(f"Cache rebuild failed: {e}", severity="error")
+
+    # ── Project picker & GitHub stats ──────────────────────────────────
+
+    @work
+    async def action_open_project(self) -> None:
+        result: Path | None = await self.push_screen_wait(
+            ProjectPickerModal(start=self.repo_path.parent)
+        )
+        if result is None:
+            return
+        if not (result / ".git").exists():
+            self.notify(f"{result} is not a git repository", severity="error")
+            return
+        self.repo_path = result.resolve()
+        repo_name = self.repo_path.name
+        self.repo_config = self.config.repos.get(
+            repo_name, RepoConfig(path=str(self.repo_path), default_branch="main")
+        )
+        self.worktree_mgr = WorktreeManager(self.repo_path, self.repo_config)
+        self.session_mgr = SessionManager(self.worktree_mgr, self.config)
+        self._selected = None
+        self._refresh_workspace_list()
+        self._update_status_line()
+        self._load_github_stats()
+        self.notify(f"Opened {self.repo_path}", severity="information")
+
+    @work
+    async def _load_github_stats(self) -> None:
+        try:
+            bar = self.query_one("#gh-bar", Static)
+        except Exception:
+            return
+        bar.update("  [dim]Loading GitHub stats…[/]")
+        stats = await fetch_stats(self.repo_path)
+        self._gh_stats = stats
+        bar.update(stats.render())
+
+    # ── Parallel-session popup ─────────────────────────────────────────
+
+    @work
+    async def action_new_session_popup(self) -> None:
+        cfg: NewSessionConfig | None = await self.push_screen_wait(
+            NewSessionModal(default_base=self.repo_config.default_branch or "main")
+        )
+        if cfg is None:
+            return
+        try:
+            ws = await self.session_mgr.create_workspace(
+                cfg.name,
+                base_branch=cfg.base_branch,
+                prompt=cfg.prompt,
+            )
+        except Exception as e:
+            self.notify(f"Couldn't create workspace: {e}", severity="error")
+            return
+        self._selected = ws.branch
+        self._refresh_workspace_list()
+        self._refresh_session_view()
+        if cfg.interactive:
+            self.action_launch_interactive()
+        elif cfg.prompt:
+            try:
+                await self.session_mgr.launch(ws.name, cfg.prompt)
+            except Exception as e:
+                self.notify(f"Couldn't start session: {e}", severity="error")
+        self.notify(f"Created workspace {ws.name}", severity="information")
+
+    # ── Button handlers ────────────────────────────────────────────────
+
+    @on(Button.Pressed, "#btn-new")
+    def _btn_new(self) -> None:
+        self.action_new_session_popup()
+
+    @on(Button.Pressed, "#btn-start")
+    def _btn_start(self) -> None:
+        # Interactive (embedded PTY) start for the selected workspace.
+        self.action_launch_interactive()
+
+    @on(Button.Pressed, "#btn-stop")
+    def _btn_stop(self) -> None:
+        self.action_stop_session()
+
+    @on(Button.Pressed, "#btn-open")
+    def _btn_open(self) -> None:
+        self.action_open_project()

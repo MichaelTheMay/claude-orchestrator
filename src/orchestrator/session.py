@@ -213,10 +213,18 @@ class SessionManager:
         if prompt is not None:
             ws.prompt = prompt
 
-        # Build the claude command — stream-json gives us per-turn usage telemetry
-        cmd = ["claude", "--output-format", "stream-json", "--verbose"]
+        # Build the claude command — `-p` (print) is non-interactive; stream-json
+        # gives us per-turn usage telemetry. Prompt is positional, not a flag.
+        cmd = [
+            "claude",
+            "-p",
+            "--output-format",
+            "stream-json",
+            "--verbose",
+            "--include-partial-messages",
+        ]
         if ws.prompt:
-            cmd.extend(["--prompt", ws.prompt])
+            cmd.append(ws.prompt)
 
         env = os.environ.copy()
         env["CLAUDE_CODE_WORKTREE"] = str(ws.worktree_path)
@@ -248,7 +256,7 @@ class SessionManager:
         cmd_parts = ["claude"]
         if prompt:
             ws.prompt = prompt
-            cmd_parts.extend(["--prompt", prompt])
+            cmd_parts.append(prompt)
 
         # Try various terminal emulators
         terminals = [
