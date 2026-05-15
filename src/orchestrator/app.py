@@ -375,6 +375,7 @@ class ConductorApp(App):
         Binding("question_mark", "help", "Help", priority=True),
         Binding("ctrl+k", "quick_switch", "Quick switch", priority=True),
         Binding("y", "yank_prompt", "Yank prompt", priority=True),
+        Binding("U", "mute_all_idle", "Mute all idle", priority=True),
         Binding("q", "quit", "Quit"),
     ]
 
@@ -1129,6 +1130,19 @@ class ConductorApp(App):
     @on(Button.Pressed, "#att-switch")
     def _att_switch(self) -> None:
         self.action_take_me_there()
+
+    def action_mute_all_idle(self) -> None:
+        """Mute every workspace that is currently IDLE and unmuted."""
+        from .bulk import select_idle_unmuted
+
+        targets = select_idle_unmuted(self.session_mgr.workspaces.values())
+        if not targets:
+            self.notify("No idle workspaces to mute")
+            return
+        for name in targets:
+            self.session_mgr.toggle_mute(name)
+        self._refresh_workspace_list()
+        self.notify(f"Muted {len(targets)} idle workspace(s)")
 
     def action_yank_prompt(self) -> None:
         """Copy the selected workspace's prompt to the system clipboard."""
