@@ -59,6 +59,16 @@ def main() -> None:
         help="List DONE/ERROR workspaces with sizes and emit `git worktree remove` commands (read-only)",
     )
     parser.add_argument(
+        "--set-tags",
+        metavar="NAME=t1,t2",
+        help="Set tags on a workspace (use empty value to clear): --set-tags auth=alpha,beta",
+    )
+    parser.add_argument(
+        "--list-tags",
+        action="store_true",
+        help="List all workspace tags",
+    )
+    parser.add_argument(
         "--tail-log",
         metavar="NAME",
         help="Print the last N lines of workspace NAME's output log and exit",
@@ -100,6 +110,26 @@ def main() -> None:
         sys.exit(1)
 
     config_path = Path(args.config) if args.config else None
+
+    if args.set_tags:
+        from .tags import TagStore, parse_tag_spec
+
+        try:
+            name, tags = parse_tag_spec(args.set_tags)
+        except ValueError as e:
+            print(f"Error: {e}", file=sys.stderr)
+            sys.exit(2)
+        all_tags = TagStore(repo_path).set_tags(name, tags)
+        current = all_tags.get(name, [])
+        print(f"{name}: {', '.join(current) if current else '(cleared)'}")
+        return
+
+    if args.list_tags:
+        from .tags import TagStore
+
+        for ws_name, tags in sorted(TagStore(repo_path).load().items()):
+            print(f"{ws_name}: {', '.join(tags)}")
+        return
 
     if args.tail_log:
         _tail_workspace_log(repo_path, config_path, args.tail_log, args.tail_lines)
