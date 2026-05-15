@@ -352,8 +352,14 @@ def _print_status(
         from .disk import workspace_size
 
         sizes = {ws.name: workspace_size(ws.worktree_path) for ws, _ in rows}
+
+    from .tags import TagStore
+
+    all_tags = TagStore(repo_path).load()
+    tags_for_render: dict[str, list[str]] | None = all_tags if all_tags else None
+
     renderer = format_status_json if as_json else format_status_table
-    sys.stdout.write(renderer(rows, sizes=sizes))
+    sys.stdout.write(renderer(rows, sizes=sizes, tags=tags_for_render))
 
 
 def _init_config(repo_path: Path) -> None:

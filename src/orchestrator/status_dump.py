@@ -51,6 +51,7 @@ def format_status_summary(rows: Iterable[tuple[Workspace, int]]) -> str:
 def format_status_table(
     rows: Iterable[tuple[Workspace, int]],
     sizes: dict[str, int] | None = None,
+    tags: dict[str, list[str]] | None = None,
 ) -> str:
     """Render (workspace, attention_score) pairs as a fixed-width table.
 
@@ -79,7 +80,14 @@ def format_status_table(
     )
     lines = [header, "-" * len(header)]
     for ws, score in rows:
-        flags = "muted" if ws.muted else ""
+        bits = []
+        if ws.muted:
+            bits.append("muted")
+        if tags is not None:
+            ws_tags = tags.get(ws.name, [])
+            if ws_tags:
+                bits.append("#" + ",#".join(ws_tags))
+        flags = " ".join(bits)
         size_part = ""
         if sizes is not None:
             size_part = f"  {format_size(sizes.get(ws.name, 0)):>9}"
@@ -93,6 +101,7 @@ def format_status_table(
 def format_status_json(
     rows: Iterable[tuple[Workspace, int]],
     sizes: dict[str, int] | None = None,
+    tags: dict[str, list[str]] | None = None,
 ) -> str:
     """Same data as the table, but JSON for scripts / pipes.
 
@@ -113,5 +122,7 @@ def format_status_json(
         }
         if sizes is not None:
             entry["size_bytes"] = sizes.get(ws.name, 0)
+        if tags is not None:
+            entry["tags"] = tags.get(ws.name, [])
         payload.append(entry)
     return json.dumps(payload, indent=2) + "\n"

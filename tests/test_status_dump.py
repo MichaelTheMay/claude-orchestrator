@@ -159,3 +159,24 @@ def test_table_without_sizes_no_size_column():
     rows = [(_ws("a", "br-a", SessionStatus.IDLE), 1)]
     out = format_status_table(rows)
     assert "SIZE" not in out
+
+
+def test_table_renders_tags_as_flags():
+    rows = [(_ws("a", "br-a", SessionStatus.IDLE), 1)]
+    out = format_status_table(rows, tags={"a": ["alpha", "beta"]})
+    assert "#alpha,#beta" in out
+
+
+def test_json_includes_tags():
+    rows = [(_ws("a", "br-a", SessionStatus.IDLE), 1)]
+    out = format_status_json(rows, tags={"a": ["x", "y"]})
+    data = json.loads(out)
+    assert data[0]["tags"] == ["x", "y"]
+
+
+def test_table_tags_and_muted_both_show():
+    rows = [(_ws("a", "br-a", SessionStatus.IDLE, muted=True), 1)]
+    out = format_status_table(rows, tags={"a": ["urgent"]})
+    last = out.strip().splitlines()[-1]
+    assert "muted" in last
+    assert "#urgent" in last
