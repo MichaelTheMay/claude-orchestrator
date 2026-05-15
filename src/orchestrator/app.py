@@ -374,6 +374,7 @@ class ConductorApp(App):
         Binding("T", "take_me_there", "Take me there", priority=True),
         Binding("question_mark", "help", "Help", priority=True),
         Binding("ctrl+k", "quick_switch", "Quick switch", priority=True),
+        Binding("y", "yank_prompt", "Yank prompt", priority=True),
         Binding("q", "quit", "Quit"),
     ]
 
@@ -1128,6 +1129,26 @@ class ConductorApp(App):
     @on(Button.Pressed, "#att-switch")
     def _att_switch(self) -> None:
         self.action_take_me_there()
+
+    def action_yank_prompt(self) -> None:
+        """Copy the selected workspace's prompt to the system clipboard."""
+        from .clipboard import copy_to_clipboard
+
+        ws = self.session_mgr.workspaces.get(self._selected)
+        if ws is None:
+            self.notify("Select a workspace first", severity="warning")
+            return
+        prompt = (ws.prompt or "").strip()
+        if not prompt:
+            self.notify("No prompt to copy on this workspace", severity="warning")
+            return
+        if copy_to_clipboard(prompt):
+            self.notify(f"Copied prompt ({len(prompt)} chars)")
+        else:
+            self.notify(
+                "No clipboard tool found (install wl-clipboard or xclip)",
+                severity="error",
+            )
 
     def action_quick_switch(self) -> None:
         """Ctrl-K command palette: filter workspaces and jump to one."""
