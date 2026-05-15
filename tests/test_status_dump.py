@@ -3,7 +3,9 @@ from __future__ import annotations
 from pathlib import Path
 
 from orchestrator.models import SessionStatus, Workspace
-from orchestrator.status_dump import format_status_table
+import json
+
+from orchestrator.status_dump import format_status_json, format_status_table
 
 
 def _ws(name: str, branch: str, status: SessionStatus, muted: bool = False) -> Workspace:
@@ -54,6 +56,24 @@ def test_preserves_caller_order():
     body = out[2:]
     assert body[0].split()[2] == "z"
     assert body[1].split()[2] == "a"
+
+
+def test_json_round_trip_basic():
+    rows = [
+        (_ws("auth", "feat/auth", SessionStatus.RUNNING), 7),
+        (_ws("docs", "chore/docs", SessionStatus.IDLE, muted=True), 0),
+    ]
+    out = format_status_json(rows)
+    data = json.loads(out)
+    assert isinstance(data, list) and len(data) == 2
+    assert data[0]["name"] == "auth"
+    assert data[0]["status"] == "running"
+    assert data[0]["score"] == 7
+    assert data[1]["muted"] is True
+
+
+def test_json_empty():
+    assert json.loads(format_status_json([])) == []
 
 
 def test_column_alignment_with_varied_widths():

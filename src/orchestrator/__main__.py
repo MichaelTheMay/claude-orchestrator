@@ -32,6 +32,11 @@ def main() -> None:
         help="Print an attention-sorted workspace table and exit (no TUI)",
     )
     parser.add_argument(
+        "--json",
+        action="store_true",
+        help="With --status: emit JSON instead of a plain-text table",
+    )
+    parser.add_argument(
         "-V", "--version",
         action="version",
         version="%(prog)s 0.1.0",
@@ -57,7 +62,7 @@ def main() -> None:
     config_path = Path(args.config) if args.config else None
 
     if args.status:
-        _print_status(repo_path, config_path)
+        _print_status(repo_path, config_path, as_json=args.json)
         return
 
     from .app import ConductorApp
@@ -65,11 +70,11 @@ def main() -> None:
     app.run()
 
 
-def _print_status(repo_path: Path, config_path: Path | None) -> None:
+def _print_status(repo_path: Path, config_path: Path | None, as_json: bool = False) -> None:
     from .attention import compute_attention
     from .config import Config, RepoConfig
     from .session import SessionManager
-    from .status_dump import format_status_table
+    from .status_dump import format_status_json, format_status_table
     from .worktree import WorktreeManager
 
     config = Config.load(config_path)
@@ -86,7 +91,8 @@ def _print_status(repo_path: Path, config_path: Path | None) -> None:
         for ws in session_mgr.workspaces.values()
     ]
     rows.sort(key=lambda t: t[1], reverse=True)
-    sys.stdout.write(format_status_table(rows))
+    renderer = format_status_json if as_json else format_status_table
+    sys.stdout.write(renderer(rows))
 
 
 def _init_config(repo_path: Path) -> None:
