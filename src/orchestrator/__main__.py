@@ -44,6 +44,19 @@ def main() -> None:
              "Comma-separate for multiple.",
     )
     parser.add_argument(
+        "--at",
+        metavar="NAME",
+        help="With --status: show only the workspace named NAME",
+    )
+    parser.add_argument(
+        "--watch",
+        type=float,
+        metavar="SECONDS",
+        nargs="?",
+        const=2.0,
+        help="With --status: repaint every N seconds (default 2). Ctrl-C to exit.",
+    )
+    parser.add_argument(
         "--doctor",
         action="store_true",
         help="Check the environment (git, claude, clipboard, notify-send) and exit",
@@ -152,12 +165,24 @@ def main() -> None:
         return
 
     if args.status:
+        if args.watch is not None:
+            _watch_status(
+                repo_path,
+                config_path,
+                interval=max(0.25, float(args.watch)),
+                as_json=args.json,
+                status_filter=args.filter,
+                with_size=args.with_size,
+                only_name=args.at,
+            )
+            return
         _print_status(
             repo_path,
             config_path,
             as_json=args.json,
             status_filter=args.filter,
             with_size=args.with_size,
+            only_name=args.at,
         )
         return
 
@@ -215,12 +240,33 @@ def _print_cleanup(repo_path: Path, config_path: Path | None) -> None:
     sys.stdout.write(format_cleanup_suggestions(workspaces, sizes=sizes))
 
 
+def _watch_status(
+    repo_path: Path,
+    config_path: Path | None,
+    interval: float,
+    **kwargs,
+) -> None:
+    import time
+
+    try:
+        while True:
+            # ANSI clear screen + home cursor.
+            sys.stdout.write("\x1b[2J\x1b[H")
+            _print_status(repo_path, config_path, **kwargs)
+            sys.stdout.write(f"\n[watch: refreshing every {interval}s — Ctrl-C to stop]\n")
+            sys.stdout.flush()
+            time.sleep(interval)
+    except KeyboardInterrupt:
+        sys.stdout.write("\n")
+
+
 def _print_status(
     repo_path: Path,
     config_path: Path | None,
     as_json: bool = False,
     status_filter: str | None = None,
     with_size: bool = False,
+    only_name: str | None = None,
 ) -> None:
     from .attention import compute_attention
     from .config import Config, RepoConfig
@@ -246,6 +292,11 @@ def _print_status(
         for ws in session_mgr.workspaces.values()
     ]
     rows.sort(key=lambda t: t[1], reverse=True)
+    if only_name:
+        rows = [(ws, score) for ws, score in rows if ws.name == only_name]
+        if not rows:
+            print(f"Error: no workspace named '{only_name}'", file=sys.stderr)
+            sys.exit(1)
     if status_filter:
         try:
             rows = filter_rows_by_status(rows, status_filter)
