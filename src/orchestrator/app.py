@@ -377,6 +377,7 @@ class ConductorApp(App):
         Binding("y", "yank_prompt", "Yank prompt", priority=True),
         Binding("b", "yank_branch", "Yank branch name", priority=True),
         Binding("P", "yank_path", "Yank worktree path", priority=True),
+        Binding("F", "open_in_file_manager", "Open in file manager", priority=True),
         Binding("U", "mute_all_idle", "Mute all idle", priority=True),
         Binding("q", "quit", "Quit"),
     ]
@@ -1164,6 +1165,18 @@ class ConductorApp(App):
             self.notify("Select a workspace first", severity="warning")
             return
         self._yank(ws.branch, label=f"branch '{ws.branch}'")
+
+    def action_open_in_file_manager(self) -> None:
+        from .opener import open_in_file_manager
+
+        ws = self.session_mgr.workspaces.get(self._selected)
+        if ws is None:
+            self.notify("Select a workspace first", severity="warning")
+            return
+        if open_in_file_manager(ws.worktree_path):
+            self.notify(f"Opened {ws.worktree_path}")
+        else:
+            self.notify("No file manager launcher found (xdg-open, gio)", severity="error")
 
     def action_yank_path(self) -> None:
         ws = self.session_mgr.workspaces.get(self._selected)
