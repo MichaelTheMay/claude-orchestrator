@@ -37,6 +37,13 @@ def main() -> None:
         help="With --status: emit JSON instead of a plain-text table",
     )
     parser.add_argument(
+        "--filter",
+        metavar="STATUS",
+        help="With --status: only show workspaces matching this status "
+             "(idle, running, paused, done, error, awaiting_input, merge_conflict). "
+             "Comma-separate for multiple.",
+    )
+    parser.add_argument(
         "-V", "--version",
         action="version",
         version="%(prog)s 0.1.0",
@@ -62,7 +69,12 @@ def main() -> None:
     config_path = Path(args.config) if args.config else None
 
     if args.status:
-        _print_status(repo_path, config_path, as_json=args.json)
+        _print_status(
+            repo_path,
+            config_path,
+            as_json=args.json,
+            status_filter=args.filter,
+        )
         return
 
     from .app import ConductorApp
@@ -70,11 +82,20 @@ def main() -> None:
     app.run()
 
 
-def _print_status(repo_path: Path, config_path: Path | None, as_json: bool = False) -> None:
+def _print_status(
+    repo_path: Path,
+    config_path: Path | None,
+    as_json: bool = False,
+    status_filter: str | None = None,
+) -> None:
     from .attention import compute_attention
     from .config import Config, RepoConfig
     from .session import SessionManager
-    from .status_dump import format_status_json, format_status_table
+    from .status_dump import (
+        filter_rows_by_status,
+        format_status_json,
+        format_status_table,
+    )
     from .worktree import WorktreeManager
 
     config = Config.load(config_path)
@@ -91,6 +112,12 @@ def _print_status(repo_path: Path, config_path: Path | None, as_json: bool = Fal
         for ws in session_mgr.workspaces.values()
     ]
     rows.sort(key=lambda t: t[1], reverse=True)
+    if status_filter:
+        try:
+            rows = filter_rows_by_status(rows, status_filter)
+        except ValueError as e:
+            print(f"Error: {e}", file=sys.stderr)
+            sys.exit(2)
     renderer = format_status_json if as_json else format_status_table
     sys.stdout.write(renderer(rows))
 

@@ -8,7 +8,44 @@ from __future__ import annotations
 import json
 from typing import Iterable
 
-from .models import Workspace
+from .models import SessionStatus, Workspace
+
+
+def filter_rows_by_status(
+    rows: Iterable[tuple[Workspace, int]], status_spec: str
+) -> list[tuple[Workspace, int]]:
+    """Keep rows whose status matches any name in the comma-separated spec.
+
+    Names are case-insensitive and match `SessionStatus.value`. Raises
+    ValueError listing the unknown names so the CLI can surface a clear error.
+    """
+    wanted = {s.strip().lower() for s in status_spec.split(",") if s.strip()}
+    if not wanted:
+        return list(rows)
+    valid = {s.value for s in SessionStatus}
+    unknown = wanted - valid
+    if unknown:
+        raise ValueError(
+            f"unknown status(es): {', '.join(sorted(unknown))}. "
+            f"Valid: {', '.join(sorted(valid))}"
+        )
+    return [(ws, score) for ws, score in rows if ws.status.value in wanted]
+
+
+def format_status_summary(rows: Iterable[tuple[Workspace, int]]) -> str:
+    """One-line tally: '3 running, 1 awaiting_input, 5 idle (2 muted)'."""
+    rows = list(rows)
+    if not rows:
+        return "0 workspaces"
+    counts: dict[str, int] = {}
+    muted = 0
+    for ws, _ in rows:
+        counts[ws.status.value] = counts.get(ws.status.value, 0) + 1
+        if ws.muted:
+            muted += 1
+    parts = [f"{n} {status}" for status, n in sorted(counts.items())]
+    tail = f" ({muted} muted)" if muted else ""
+    return ", ".join(parts) + tail
 
 
 def format_status_table(rows: Iterable[tuple[Workspace, int]]) -> str:

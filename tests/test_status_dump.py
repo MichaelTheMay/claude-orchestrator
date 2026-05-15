@@ -5,7 +5,14 @@ from pathlib import Path
 from orchestrator.models import SessionStatus, Workspace
 import json
 
-from orchestrator.status_dump import format_status_json, format_status_table
+import pytest
+
+from orchestrator.status_dump import (
+    filter_rows_by_status,
+    format_status_json,
+    format_status_summary,
+    format_status_table,
+)
 
 
 def _ws(name: str, branch: str, status: SessionStatus, muted: bool = False) -> Workspace:
@@ -85,3 +92,50 @@ def test_column_alignment_with_varied_widths():
     body = [ln for ln in out.splitlines() if "short" in ln or "longer-name" in ln]
     assert len(body) == 2
     assert len(body[0]) == len(body[1])
+
+
+def test_filter_single_status():
+    rows = [
+        (_ws("a", "br-a", SessionStatus.IDLE), 1),
+        (_ws("b", "br-b", SessionStatus.RUNNING), 2),
+        (_ws("c", "br-c", SessionStatus.AWAITING_INPUT), 3),
+    ]
+    out = filter_rows_by_status(rows, "running")
+    assert [ws.name for ws, _ in out] == ["b"]
+
+
+def test_filter_multiple_statuses_comma():
+    rows = [
+        (_ws("a", "br-a", SessionStatus.IDLE), 1),
+        (_ws("b", "br-b", SessionStatus.RUNNING), 2),
+        (_ws("c", "br-c", SessionStatus.AWAITING_INPUT), 3),
+    ]
+    out = filter_rows_by_status(rows, "running,awaiting_input")
+    assert {ws.name for ws, _ in out} == {"b", "c"}
+
+
+def test_filter_unknown_status_raises():
+    rows = [(_ws("a", "br-a", SessionStatus.IDLE), 0)]
+    with pytest.raises(ValueError, match="unknown status"):
+        filter_rows_by_status(rows, "banana")
+
+
+def test_filter_case_insensitive():
+    rows = [(_ws("a", "br-a", SessionStatus.RUNNING), 0)]
+    assert len(filter_rows_by_status(rows, "RUNNING")) == 1
+
+
+def test_summary_empty():
+    assert format_status_summary([]) == "0 workspaces"
+
+
+def test_summary_counts_and_muted():
+    rows = [
+        (_ws("a", "br-a", SessionStatus.IDLE, muted=True), 0),
+        (_ws("b", "br-b", SessionStatus.IDLE), 0),
+        (_ws("c", "br-c", SessionStatus.RUNNING), 0),
+    ]
+    out = format_status_summary(rows)
+    assert "2 idle" in out
+    assert "1 running" in out
+    assert "(1 muted)" in out
