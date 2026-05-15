@@ -72,6 +72,11 @@ def main() -> None:
         help="List DONE/ERROR workspaces with sizes and emit `git worktree remove` commands (read-only)",
     )
     parser.add_argument(
+        "--diff-summary",
+        action="store_true",
+        help="Print git diff --shortstat for each workspace vs its base branch",
+    )
+    parser.add_argument(
         "--list-templates",
         action="store_true",
         help="List prompt templates from ~/.config/conductor/prompts.json",
@@ -133,6 +138,10 @@ def main() -> None:
         sys.exit(1)
 
     config_path = Path(args.config) if args.config else None
+
+    if args.diff_summary:
+        _print_diff_summary(repo_path, config_path)
+        return
 
     if args.list_templates:
         from .templates import format_template_list, load_templates
@@ -228,6 +237,30 @@ def _tail_workspace_log(
         print(f"Error: no log file at {log_path}", file=sys.stderr)
         sys.exit(1)
     sys.stdout.write(tail_lines(log_path, n))
+
+
+def _print_diff_summary(repo_path: Path, config_path: Path | None) -> None:
+    from .config import Config, RepoConfig
+    from .diff_summary import compute_diff_summary, format_diff_summary_table
+    from .session import SessionManager
+    from .worktree import WorktreeManager
+
+    config = Config.load(config_path)
+    repo_config = config.repos.get(
+        repo_path.name,
+        RepoConfig(path=str(repo_path), default_branch="main"),
+    )
+    worktree_mgr = WorktreeManager(repo_path, repo_config)
+    session_mgr = SessionManager(worktree_mgr, config)
+    session_mgr.load_workspaces()
+
+    base = repo_config.default_branch
+    summaries = [
+        compute_diff_summary(ws.name, ws.branch, ws.worktree_path, base_branch=base)
+        for ws in session_mgr.workspaces.values()
+    ]
+    summaries.sort(key=lambda s: (-s.insertions - s.deletions, s.name))
+    sys.stdout.write(format_diff_summary_table(summaries))
 
 
 def _print_cleanup(repo_path: Path, config_path: Path | None) -> None:
