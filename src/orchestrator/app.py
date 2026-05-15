@@ -417,6 +417,21 @@ class ConductorApp(App):
         if not self._selected:
             self.notify("Select a workspace first", severity="warning")
             return
+        ws = self.session_mgr.workspaces.get(self._selected)
+        if not ws:
+            self.notify("Workspace not found", severity="error")
+            return
+        # Try embedded PTY first; fall back to external terminal on failure.
+        try:
+            import pty  # noqa: F401  (probe stdlib availability)
+            sv = self.query_one(SessionView)
+            sv.start_terminal(Path(ws.worktree_path))
+            self.notify(f"Embedded claude session started for '{self._selected}'")
+            return
+        except ImportError:
+            pass
+        except Exception as e:
+            self.notify(f"Embedded PTY failed ({e}); falling back to external terminal", severity="warning")
         self._do_launch_interactive()
 
     @work
