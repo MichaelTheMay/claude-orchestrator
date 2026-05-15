@@ -59,6 +59,17 @@ def main() -> None:
         help="List DONE/ERROR workspaces with sizes and emit `git worktree remove` commands (read-only)",
     )
     parser.add_argument(
+        "--tail-log",
+        metavar="NAME",
+        help="Print the last N lines of workspace NAME's output log and exit",
+    )
+    parser.add_argument(
+        "--tail-lines",
+        type=int,
+        default=50,
+        help="Number of lines for --tail-log (default: 50)",
+    )
+    parser.add_argument(
         "-V", "--version",
         action="version",
         version="%(prog)s 0.1.0",
@@ -90,6 +101,10 @@ def main() -> None:
 
     config_path = Path(args.config) if args.config else None
 
+    if args.tail_log:
+        _tail_workspace_log(repo_path, config_path, args.tail_log, args.tail_lines)
+        return
+
     if args.cleanup_suggest:
         _print_cleanup(repo_path, config_path)
         return
@@ -107,6 +122,34 @@ def main() -> None:
     from .app import ConductorApp
     app = ConductorApp(repo_path=repo_path, config_path=config_path)
     app.run()
+
+
+def _tail_workspace_log(
+    repo_path: Path, config_path: Path | None, name: str, n: int
+) -> None:
+    from .config import Config, RepoConfig
+    from .log_tail import tail_lines
+    from .session import SessionManager
+    from .worktree import WorktreeManager
+
+    config = Config.load(config_path)
+    repo_config = config.repos.get(
+        repo_path.name,
+        RepoConfig(path=str(repo_path), default_branch="main"),
+    )
+    worktree_mgr = WorktreeManager(repo_path, repo_config)
+    session_mgr = SessionManager(worktree_mgr, config)
+    session_mgr.load_workspaces()
+
+    ws = session_mgr.workspaces.get(name)
+    if ws is None:
+        print(f"Error: no workspace named '{name}'", file=sys.stderr)
+        sys.exit(1)
+    log_path = ws.output_log_path or (ws.worktree_path / ".conductor" / "output.log")
+    if not log_path.exists():
+        print(f"Error: no log file at {log_path}", file=sys.stderr)
+        sys.exit(1)
+    sys.stdout.write(tail_lines(log_path, n))
 
 
 def _print_cleanup(repo_path: Path, config_path: Path | None) -> None:
