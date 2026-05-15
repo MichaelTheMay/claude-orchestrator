@@ -2,22 +2,25 @@
 # conductor-ab: A/B-test the master branch against another local branch.
 #
 # Spins up two cached per-branch worktrees (each with its own .venv) and
-# opens both versions of the conductor TUI side-by-side in tmux panes.
-# Cached worktrees + venvs are reused on subsequent runs — no
-# `source venv/bin/activate` ever needed.
+# launches each version of the conductor TUI in its own new terminal
+# window/tab. Cached worktrees + venvs are reused on subsequent runs —
+# no `source venv/bin/activate` ever needed.
 #
 # Usage:
 #   conductor-ab [TARGET_REPO]      # TARGET_REPO defaults to $PWD
 #   conductor-ab -r                 # refresh: pull latest tips before running
 #   conductor-ab -b BRANCH ...      # skip the wizard, compare against BRANCH
+#   conductor-ab -t tmux ...        # force tmux split instead of new windows
 #   conductor-ab -h                 # help
 #
 # Env:
-#   CONDUCTOR_SRC    Path to the conductor source repo
-#                    (default: autodetected from this script's location).
-#   CONDUCTOR_CACHE  Cache dir for per-branch worktrees+venvs
-#                    (default: ~/.cache/conductor-ab).
-#   CONDUCTOR_BASE   Base branch to compare against (default: master).
+#   CONDUCTOR_SRC      Path to the conductor source repo
+#                      (default: autodetected from this script's location).
+#   CONDUCTOR_CACHE    Cache dir for per-branch worktrees+venvs
+#                      (default: ~/.cache/conductor-ab).
+#   CONDUCTOR_BASE     Base branch to compare against (default: master).
+#   CONDUCTOR_TERMINAL Force a specific launcher: ghostty | gnome-terminal |
+#                      konsole | xfce4-terminal | xterm | tmux.
 
 set -euo pipefail
 
@@ -28,10 +31,12 @@ usage() {
 
 REFRESH=0
 PRESELECT=""
-while getopts ":rb:h" opt; do
+FORCE_LAUNCHER=""
+while getopts ":rb:t:h" opt; do
   case "$opt" in
     r) REFRESH=1 ;;
     b) PRESELECT="$OPTARG" ;;
+    t) FORCE_LAUNCHER="$OPTARG" ;;
     h) usage 0 ;;
     \?) echo "Unknown flag: -$OPTARG" >&2; usage 2 ;;
   esac
@@ -48,26 +53,21 @@ TARGET="$(realpath "$TARGET")"
 die() { echo "Error: $*" >&2; exit 1; }
 log() { printf '  %s\n' "$*" >&2; }
 
-command -v tmux >/dev/null 2>&1 || die "tmux is required (sudo apt install tmux)"
 command -v python3 >/dev/null 2>&1 || die "python3 is required"
 [[ -d "$SRC/.git" ]] || die "not a git repo at $SRC (set CONDUCTOR_SRC)"
 [[ -d "$TARGET/.git" || -f "$TARGET/.git" ]] || die "target is not a git repo: $TARGET"
 
 cd "$SRC"
-
-# Verify base branch exists.
 git rev-parse --verify "$BASE_BRANCH" >/dev/null 2>&1 \
   || die "base branch '$BASE_BRANCH' not found (set CONDUCTOR_BASE)"
 
-# Build list of comparable branches (exclude base + remotes).
 mapfile -t BRANCHES < <(
   git for-each-ref --format='%(refname:short)' refs/heads/ \
     | grep -v "^${BASE_BRANCH}\$" || true
 )
-
 [[ ${#BRANCHES[@]} -gt 0 ]] || die "no non-${BASE_BRANCH} branches found"
 
-# Resolve the branch to compare against.
+# ── Pick branch ────────────────────────────────────────────────────────
 PICK=""
 if [[ -n "$PRESELECT" ]]; then
   for b in "${BRANCHES[@]}"; do
@@ -86,6 +86,7 @@ else
 fi
 [[ -n "$PICK" ]] || die "no branch selected"
 
+# ── Prepare both sides ─────────────────────────────────────────────────
 prepare_side() {
   local branch="$1"
   local dest="$CACHE/$branch"
@@ -93,8 +94,6 @@ prepare_side() {
   if [[ ! -d "$dest/.git" && ! -f "$dest/.git" ]]; then
     log "Creating worktree for '$branch' at $dest"
     mkdir -p "$(dirname "$dest")"
-    # --detach so we don't conflict with the same branch being checked
-    # out in the source repo (a branch can only live in one worktree).
     git -C "$SRC" worktree add --detach "$dest" "$branch" >/dev/null
   elif [[ "$REFRESH" -eq 1 ]]; then
     log "Refreshing '$branch' worktree to latest tip"
@@ -105,34 +104,107 @@ prepare_side() {
   fi
 
   if [[ ! -x "$dest/.venv/bin/conductor" ]]; then
-    log "Installing $branch into $dest/.venv (one-time, ~10s)"
+    # Wipe a partial venv from an interrupted previous run.
+    [[ -d "$dest/.venv" ]] && { log "Clearing partial venv at $dest/.venv"; rm -rf "$dest/.venv"; }
+    log "Installing $branch into $dest/.venv (one-time, ~30-60s — pip output follows)"
     python3 -m venv "$dest/.venv"
-    "$dest/.venv/bin/pip" install --quiet --upgrade pip
-    "$dest/.venv/bin/pip" install --quiet -e "$dest"
+    "$dest/.venv/bin/pip" install --upgrade pip
+    "$dest/.venv/bin/pip" install -e "$dest"
+    log "Install complete for $branch"
   fi
 }
 
-echo "── Preparing left  pane: $BASE_BRANCH" >&2
+echo "── Preparing $BASE_BRANCH" >&2
 prepare_side "$BASE_BRANCH"
-echo "── Preparing right pane: $PICK" >&2
+echo "── Preparing $PICK" >&2
 prepare_side "$PICK"
 
 LEFT="$CACHE/$BASE_BRANCH/.venv/bin/conductor"
 RIGHT="$CACHE/$PICK/.venv/bin/conductor"
+[[ -x "$LEFT"  ]] || die "left  conductor missing at $LEFT (install failed?)"
+[[ -x "$RIGHT" ]] || die "right conductor missing at $RIGHT (install failed?)"
 
-# Sanity check.
-[[ -x "$LEFT"  ]] || die "left  conductor missing at $LEFT"
-[[ -x "$RIGHT" ]] || die "right conductor missing at $RIGHT"
+# ── Detect launcher ────────────────────────────────────────────────────
+detect_launcher() {
+  if [[ -n "$FORCE_LAUNCHER" ]]; then
+    echo "$FORCE_LAUNCHER"; return
+  fi
+  # Honor the terminal we were spawned from when possible.
+  case "${TERM_PROGRAM:-}" in
+    ghostty)         command -v ghostty         >/dev/null && { echo ghostty;         return; } ;;
+    WezTerm)         command -v wezterm         >/dev/null && { echo wezterm;         return; } ;;
+    iTerm.app)       echo applescript-iterm;    return ;;
+  esac
+  for t in ghostty gnome-terminal konsole xfce4-terminal wezterm kitty alacritty xterm; do
+    if command -v "$t" >/dev/null 2>&1; then echo "$t"; return; fi
+  done
+  if command -v tmux >/dev/null 2>&1; then echo tmux; return; fi
+  echo none
+}
 
-SESSION="conductor-ab-$$"
+LAUNCHER=$(detect_launcher)
+log "Launcher: $LAUNCHER"
 
-# Pane commands wrap conductor so that on exit the user sees which side
-# closed, instead of an instant pane death.
-left_cmd="echo '── LEFT  : ${BASE_BRANCH} ──'; '$LEFT' '$TARGET'; echo; echo 'left pane exited; press enter'; read"
-right_cmd="echo '── RIGHT : ${PICK} ──'; '$RIGHT' '$TARGET'; echo; echo 'right pane exited; press enter'; read"
+launch_window() {
+  local label="$1" bin="$2"
+  # Shell snippet each pane runs. The trailing read keeps the window
+  # alive after the TUI exits so the user can see any final output.
+  local cmd="echo '── ${label} ──'; '$bin' '$TARGET'; echo; echo '${label} exited — press enter to close'; read"
 
-tmux new-session  -d -s "$SESSION" "$left_cmd"
-tmux split-window -h -t "$SESSION" "$right_cmd"
-tmux set-option   -t "$SESSION" mouse on
-tmux select-pane  -t "$SESSION":0.0
-tmux attach       -t "$SESSION"
+  case "$LAUNCHER" in
+    ghostty)
+      # Ghostty's CLI doesn't support tabs — each invocation is a new window.
+      ghostty --title="conductor-ab: $label" -e bash -lc "$cmd" >/dev/null 2>&1 &
+      ;;
+    gnome-terminal)
+      # gnome-terminal does open new tabs in an existing window when one's running.
+      gnome-terminal --tab --title="conductor-ab: $label" -- bash -lc "$cmd" >/dev/null 2>&1 &
+      ;;
+    konsole)
+      konsole --new-tab -p "tabtitle=conductor-ab: $label" -e bash -lc "$cmd" >/dev/null 2>&1 &
+      ;;
+    xfce4-terminal)
+      xfce4-terminal --tab --title="conductor-ab: $label" -e "bash -lc '$cmd'" >/dev/null 2>&1 &
+      ;;
+    wezterm)
+      wezterm cli spawn -- bash -lc "$cmd" >/dev/null 2>&1 \
+        || wezterm start -- bash -lc "$cmd" >/dev/null 2>&1 &
+      ;;
+    kitty)
+      kitty @ launch --type=tab --title "conductor-ab: $label" bash -lc "$cmd" >/dev/null 2>&1 \
+        || kitty bash -lc "$cmd" >/dev/null 2>&1 &
+      ;;
+    alacritty)
+      alacritty --title "conductor-ab: $label" -e bash -lc "$cmd" >/dev/null 2>&1 &
+      ;;
+    xterm)
+      xterm -title "conductor-ab: $label" -e bash -lc "$cmd" >/dev/null 2>&1 &
+      ;;
+    tmux)
+      # Fallback to a tmux split if no graphical terminal works.
+      local sess="conductor-ab-$$"
+      if [[ -z "${_AB_TMUX_STARTED:-}" ]]; then
+        export _AB_TMUX_STARTED=1
+        tmux new-session -d -s "$sess" "$cmd"
+        TMUX_SESSION="$sess"
+      else
+        tmux split-window -h -t "$TMUX_SESSION" "$cmd"
+      fi
+      ;;
+    *)
+      die "no supported terminal found — install one of: ghostty, gnome-terminal, konsole, xfce4-terminal, wezterm, kitty, alacritty, xterm, or tmux"
+      ;;
+  esac
+}
+
+echo "── Launching $BASE_BRANCH (left) and $PICK (right) via $LAUNCHER" >&2
+launch_window "$BASE_BRANCH" "$LEFT"
+sleep 0.3   # give the first window time to land before stacking the second
+launch_window "$PICK" "$RIGHT"
+
+if [[ "$LAUNCHER" == tmux && -n "${TMUX_SESSION:-}" ]]; then
+  tmux select-pane -t "$TMUX_SESSION":0.0
+  tmux attach -t "$TMUX_SESSION"
+else
+  echo "Two new $LAUNCHER windows/tabs launched. Close them or press enter inside each when done." >&2
+fi
