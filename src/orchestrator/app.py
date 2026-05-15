@@ -16,8 +16,16 @@ from .github import GitHubStats, fetch_stats
 from .models import SessionStatus, Workspace
 from .session import SessionManager
 from .widgets.diff_view import DiffView
-from .widgets.modals import NewSessionConfig, NewSessionModal, ProjectPickerModal
+from .widgets.modals import (
+    MergeConflictAction,
+    MergeConflictModal,
+    NewSessionConfig,
+    NewSessionModal,
+    ProjectPickerModal,
+    QuickSwitchModal,
+)
 from .widgets.session_view import SessionView
+from .widgets.term_view import TermView
 from .widgets.workspace_list import WorkspaceList, WorkspaceSelected
 from .worktree import WorktreeManager
 
@@ -310,12 +318,25 @@ class ConductorApp(App):
         min-width: 12;
     }
 
+    /* Always-visible "Next action" bar. Color shifts based on urgency:
+       red when something is blocked on the user, dim panel when everything
+       is healthy and the next move is to spawn another session. */
     #attention-banner {
         height: 3;
         padding: 0 1;
-        background: $error;
+        background: $panel;
         color: $text;
+        border-bottom: tall $primary 40%;
+    }
+
+    #attention-banner.-urgent {
+        background: $error;
         border-bottom: tall $warning;
+    }
+
+    #attention-banner.-info {
+        background: $primary 20%;
+        border-bottom: tall $primary 40%;
     }
 
     #attention-banner Button {
@@ -335,6 +356,7 @@ class ConductorApp(App):
         Binding("l", "launch_interactive", "Launch", priority=True),
         Binding("r", "run_headless", "Run", priority=True),
         Binding("s", "stop_session", "Stop", priority=True),
+        Binding("S", "kill_session", "Kill claude (end tmux)", priority=True),
         Binding("d", "view_diff", "Diff", priority=True),
         Binding("g", "view_log", "Log", priority=True),
         Binding("c", "checkpoint", "Checkpoint", priority=True),
@@ -349,9 +371,31 @@ class ConductorApp(App):
         Binding("plus", "new_session_popup", "New session", priority=True),
         Binding("M", "toggle_mute", "Mute", priority=True),
         Binding("a", "mark_awaiting", "Mark awaiting", priority=True),
+        Binding("T", "take_me_there", "Take me there", priority=True),
         Binding("question_mark", "help", "Help", priority=True),
+        Binding("ctrl+k", "quick_switch", "Quick switch", priority=True),
         Binding("q", "quit", "Quit"),
     ]
+
+    # Actions that remain available while the embedded TermView has focus.
+    # Everything else (single-letter bindings) is suppressed so keystrokes go
+    # to the child claude REPL instead of triggering global hotkeys.
+    # Letting "take_me_there" fire here would steal "T" from the embedded
+    # claude REPL. The bar's button is always clickable; the user can also
+    # press Ctrl+B to release focus, then T.
+    _TERM_FOCUS_ALLOWED_ACTIONS = {"quit", "quick_switch"}
+
+    def check_action(self, action: str, parameters: tuple) -> bool | None:
+        """Suppress global bindings when the embedded terminal is focused.
+
+        Without this, every priority=True binding (n, r, s, d, …) steals the
+        keystroke before the TermView can forward it to the PTY.
+        """
+        focused = self.focused
+        if isinstance(focused, TermView) and focused.is_pty_running:
+            if action not in self._TERM_FOCUS_ALLOWED_ACTIONS:
+                return False
+        return True
 
     def __init__(self, repo_path: Path | None = None, config_path: Path | None = None) -> None:
         super().__init__()
@@ -395,16 +439,11 @@ class ConductorApp(App):
         yield Footer()
 
     def on_mount(self) -> None:
-        # Banner starts hidden — the periodic refresh re-shows it when needed.
-        try:
-            self.query_one("#attention-banner", Horizontal).styles.display = "none"
-        except Exception:
-            pass
         self._update_status_line()
         self._start_refresh_timer()
         # Load GitHub stats for the initial repo (non-blocking).
         self._load_github_stats()
-        # Initial banner pass (in case rehydrated workspaces already need attention).
+        # Compute the initial "Next" bar content.
         self._update_attention_banner()
 
     def _start_refresh_timer(self) -> None:
@@ -418,13 +457,26 @@ class ConductorApp(App):
         self._update_attention_banner()
 
     def _update_attention_banner(self) -> None:
-        """Pick the highest-attention non-selected non-dismissed workspace and surface it."""
+        """Always-visible 'Next action' bar.
+
+        Picks the highest-attention non-selected non-dismissed workspace.
+        Falls back to suggesting a new session when nothing needs attention.
+        Driven by a single primary 'Take me there' button (binding: T).
+        """
         from .attention import HIGH_ATTENTION_THRESHOLD, compute_attention
         try:
             banner = self.query_one("#attention-banner", Horizontal)
             text = self.query_one("#attention-text", Static)
+            btn_take = self.query_one("#att-switch", Button)
+            btn_bypass = self.query_one("#att-bypass", Button)
+            btn_dismiss = self.query_one("#att-dismiss", Button)
         except Exception:
             return
+
+        banner.styles.display = "block"
+        banner.remove_class("-urgent")
+        banner.remove_class("-info")
+
         candidates = [
             (ws, compute_attention(ws).score)
             for ws in self.session_mgr.workspaces.values()
@@ -434,24 +486,52 @@ class ConductorApp(App):
         ]
         candidates = [c for c in candidates if c[1] >= HIGH_ATTENTION_THRESHOLD]
         candidates.sort(key=lambda t: t[1], reverse=True)
-        if not candidates:
-            self._banner_target = None
-            banner.styles.display = "none"
+
+        if candidates:
+            ws, _ = candidates[0]
+            self._banner_target = ws.branch
+            label = self._label_for_target(ws)
+            text.update(f"  Next: {label}")
+            btn_take.label = "Take me there →"
+            btn_take.variant = "primary"
+            btn_take.styles.display = "block"
+            btn_bypass.styles.display = (
+                "block" if ws.status == SessionStatus.AWAITING_INPUT else "none"
+            )
+            btn_dismiss.styles.display = "block"
+            banner.add_class("-urgent")
             return
-        ws, score = candidates[0]
-        self._banner_target = ws.branch
-        if ws.status == SessionStatus.AWAITING_INPUT:
-            label = f"🔔 [bold]{ws.name}[/] needs you — claude is blocked"
-        elif ws.status == SessionStatus.IDLE:
-            label = f"⚠ [bold]{ws.name}[/] is idle — give it a prompt or mute it"
-        elif ws.status == SessionStatus.ERROR:
-            label = f"⚠ [bold]{ws.name}[/] errored"
-        elif ws.status == SessionStatus.DONE:
-            label = f"✓ [bold]{ws.name}[/] finished — review the result"
+
+        # No high-attention candidate — calm bar suggesting next move.
+        self._banner_target = None
+        btn_bypass.styles.display = "none"
+        btn_dismiss.styles.display = "none"
+        btn_take.styles.display = "block"
+        n = len(self.session_mgr.workspaces)
+        if n == 0:
+            text.update("  No workspaces yet — create your first one to get started")
+            btn_take.label = "+ Create workspace"
         else:
-            label = f"⚠ [bold]{ws.name}[/] needs attention"
-        text.update(f"  {label}")
-        banner.styles.display = "block"
+            text.update(
+                f"  All clear. [dim]{n} workspace{'s' if n != 1 else ''}[/] — "
+                "parallelize more work?"
+            )
+            btn_take.label = "+ New session"
+        btn_take.variant = "success"
+        banner.add_class("-info")
+
+    def _label_for_target(self, ws) -> str:
+        if ws.status == SessionStatus.AWAITING_INPUT:
+            return f"🔔 [bold]{ws.name}[/] needs you — claude is blocked"
+        if ws.status == SessionStatus.MERGE_CONFLICT:
+            return f"⚠ [bold]{ws.name}[/] has merge conflicts — resolve or abort"
+        if ws.status == SessionStatus.IDLE:
+            return f"⚠ [bold]{ws.name}[/] is idle — give it a prompt"
+        if ws.status == SessionStatus.ERROR:
+            return f"⚠ [bold]{ws.name}[/] errored"
+        if ws.status == SessionStatus.DONE:
+            return f"✓ [bold]{ws.name}[/] finished — review the result"
+        return f"⚠ [bold]{ws.name}[/] needs attention"
 
     def _refresh_workspace_list(self) -> None:
         try:
@@ -603,15 +683,49 @@ class ConductorApp(App):
         self.action_stop_session()
 
     def action_stop_session(self) -> None:
+        """Detach from the embedded terminal.
+
+        Under tmux, the underlying claude session keeps running — you can
+        reattach later or end it permanently with Kill (shift+S).
+        """
         if not self._selected:
             self.notify("Select a workspace first", severity="warning")
             return
-        # Stop any embedded TermView for this workspace.
         try:
             sv = self.query_one(SessionView)
             sv.stop_terminal()
         except Exception:
             pass
+        self._do_stop()
+
+    def action_kill_session(self) -> None:
+        """Terminate the underlying claude process (kills the tmux session)."""
+        if not self._selected:
+            self.notify("Select a workspace first", severity="warning")
+            return
+        self.push_screen(
+            ConfirmModal(
+                f"Kill claude in '{self._selected}'? The tmux session and any "
+                "in-progress claude run will end."
+            ),
+            self._on_kill_confirm,
+        )
+
+    def _on_kill_confirm(self, confirmed: bool) -> None:
+        if not confirmed or not self._selected:
+            return
+        try:
+            sv = self.query_one(SessionView)
+            killed = sv.kill_terminal()
+        except Exception:
+            killed = False
+        if killed:
+            self.notify(f"Killed claude in '{self._selected}'")
+        else:
+            self.notify(
+                "No persistent session to kill (already stopped)",
+                severity="warning",
+            )
         self._do_stop()
 
     @work
@@ -733,6 +847,21 @@ class ConductorApp(App):
         if ws and ws.status == SessionStatus.RUNNING:
             self.notify("Stop the session before merging", severity="warning")
             return
+        # If this workspace is already mid-conflict, re-open the resolver
+        # instead of starting a fresh merge.
+        if ws and ws.status == SessionStatus.MERGE_CONFLICT:
+            conflicts = self.session_mgr.worktree_mgr.list_conflicts()
+            if conflicts:
+                self.push_screen(
+                    MergeConflictModal(self._selected, conflicts),
+                    self._on_conflict_action,
+                )
+                return
+            # No conflicts left but status is stale — try to complete.
+            result = self.session_mgr.complete_merge(self._selected)
+            if result.success:
+                self.notify(f"Merge of '{self._selected}' completed")
+                return
         self.push_screen(
             ConfirmModal(f"Merge '{self._selected}' into base branch?"),
             self._on_merge_confirm,
@@ -742,10 +871,94 @@ class ConductorApp(App):
         if not confirmed or not self._selected:
             return
         result = self.session_mgr.merge(self._selected)
-        if "conflict" in result.lower():
-            self.notify(f"Merge conflict: {result}", severity="error")
+        if result.success:
+            self.notify(f"Merged '{self._selected}' into base")
+            return
+        if result.conflicts:
+            # Conflict — open the resolution modal. The workspace status is
+            # already MERGE_CONFLICT (set by SessionManager.merge), so it's
+            # pushed to the front of the attention list automatically.
+            self.push_screen(
+                MergeConflictModal(self._selected, result.conflicts),
+                self._on_conflict_action,
+            )
+            return
+        # Pre-flight failure (dirty repo, etc.) — just toast.
+        self.notify(result.message, severity="warning", timeout=8)
+
+    def _on_conflict_action(self, action: str | None) -> None:
+        """Dispatch the user's choice from MergeConflictModal."""
+        if not self._selected or action is None:
+            return
+        name = self._selected
+        if action == MergeConflictAction.ABORT:
+            result = self.session_mgr.abort_merge(name)
+            if result.success:
+                self.notify(f"Aborted merge of '{name}' — main repo restored")
+            else:
+                self.notify(result.message, severity="error")
+            return
+        if action == MergeConflictAction.OPEN_EDITOR:
+            self._open_conflicts_in_editor(name)
+            return
+        if action == MergeConflictAction.COMPLETE:
+            result = self.session_mgr.complete_merge(name)
+            if result.success:
+                self.notify(f"Merge of '{name}' completed")
+            elif result.conflicts:
+                # Still has markers — reopen the modal.
+                self.notify(
+                    f"{len(result.conflicts)} file(s) still conflicted",
+                    severity="warning",
+                )
+                self.push_screen(
+                    MergeConflictModal(name, result.conflicts),
+                    self._on_conflict_action,
+                )
+            else:
+                self.notify(result.message, severity="error")
+
+    def _open_conflicts_in_editor(self, name: str) -> None:
+        """Spawn $EDITOR with the conflicted files, then reopen the modal."""
+        import os
+        import shutil
+        import subprocess
+
+        conflicts = self.session_mgr.worktree_mgr.list_conflicts()
+        if not conflicts:
+            self.notify("No conflicts to open", severity="warning")
+            return
+        editor = os.environ.get("EDITOR") or shutil.which("nano") or shutil.which("vi")
+        if not editor:
+            self.notify(
+                "No editor found. Set $EDITOR or install nano/vi.",
+                severity="error",
+            )
+            return
+        repo = self.session_mgr.worktree_mgr.repo_path
+        paths = [str(repo / f) for f in conflicts]
+        # Suspend the TUI so the editor takes over the terminal.
+        with self.suspend():
+            try:
+                subprocess.run([editor, *paths])
+            except Exception as e:
+                self.notify(f"Editor failed: {e}", severity="error")
+                return
+        # Re-list conflicts after the editor closes — user may have resolved some.
+        remaining = self.session_mgr.worktree_mgr.list_conflicts()
+        if remaining:
+            self.push_screen(
+                MergeConflictModal(name, remaining),
+                self._on_conflict_action,
+            )
         else:
-            self.notify(f"Merged '{self._selected}' successfully")
+            # All resolved → offer to complete.
+            self.notify("All conflicts resolved — completing merge…")
+            result = self.session_mgr.complete_merge(name)
+            if result.success:
+                self.notify(f"Merge of '{name}' completed")
+            else:
+                self.notify(result.message, severity="error")
 
     def action_remove_workspace(self) -> None:
         if not self._selected:
@@ -914,10 +1127,48 @@ class ConductorApp(App):
 
     @on(Button.Pressed, "#att-switch")
     def _att_switch(self) -> None:
+        self.action_take_me_there()
+
+    def action_quick_switch(self) -> None:
+        """Ctrl-K command palette: filter workspaces and jump to one."""
+        items = [
+            (ws.name, ws.branch) for ws in self.session_mgr.workspaces.values()
+        ]
+        if not items:
+            return
+
+        def _on_pick(name: str | None) -> None:
+            if name and name in self.session_mgr.workspaces:
+                self.on_workspace_selected(WorkspaceSelected(name))
+                self._refresh_workspace_list()
+
+        self.push_screen(QuickSwitchModal(items), _on_pick)
+
+    def action_take_me_there(self) -> None:
+        """Jump to the highest-attention workspace, or create one if none qualify.
+
+        - If a high-attention target exists: select it, scroll the sidebar to
+          it, focus the embedded terminal if running.
+        - If a target is AWAITING_INPUT: also focus the embedded REPL so the
+          user can immediately type a response.
+        - If nothing needs attention: open the New Workspace modal so the
+          user can parallelize another session.
+        """
         if self._banner_target:
-            self.on_workspace_selected(WorkspaceSelected(self._banner_target))
+            target = self._banner_target
+            self.on_workspace_selected(WorkspaceSelected(target))
             self._refresh_workspace_list()
+            # If the target has a live embedded REPL, focus it so the user
+            # can immediately type — that's the whole point of "take me there".
+            try:
+                sv = self.query_one(SessionView)
+                sv.focus_terminal()
+            except Exception:
+                pass
             self._update_attention_banner()
+            return
+        # No workspace needs attention — offer to create another.
+        self.action_new_workspace()
 
     @on(Button.Pressed, "#att-bypass")
     def _att_bypass(self) -> None:
