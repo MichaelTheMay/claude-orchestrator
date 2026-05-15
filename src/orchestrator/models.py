@@ -7,12 +7,16 @@ from enum import Enum
 from pathlib import Path
 
 
+MAX_EVENTS = 500
+
+
 class SessionStatus(Enum):
     IDLE = "idle"
     RUNNING = "running"
     PAUSED = "paused"
     DONE = "done"
     ERROR = "error"
+    AWAITING_INPUT = "awaiting_input"  # claude needs human input — urgent
 
 
 @dataclass
@@ -39,9 +43,15 @@ class Workspace:
     todos: list[dict] = field(default_factory=list)
     last_output: str = ""
     output_log_path: Path | None = None
+    # Structured stream-json events for the OutputView (drilldown-capable
+    # rendering, vs the flat string in last_output). Capped at MAX_EVENTS.
+    events: list[dict] = field(default_factory=list)
     # Attention-tracking timestamps (epoch seconds).
     last_viewed_at: float | None = None
     last_status_change: float | None = None
+    # When muted, attention scoring forces score=0 so this workspace is silent.
+    # Default False: idle workspaces nag the user to give them a task.
+    muted: bool = False
 
     @property
     def short_status(self) -> str:
@@ -51,6 +61,7 @@ class Workspace:
             SessionStatus.PAUSED: "||",
             SessionStatus.DONE: "+",
             SessionStatus.ERROR: "!",
+            SessionStatus.AWAITING_INPUT: "🔔",
         }
         return icons.get(self.status, "?")
 

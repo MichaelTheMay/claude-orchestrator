@@ -18,6 +18,7 @@ _STATUS_COLOR = {
     SessionStatus.PAUSED: "yellow",
     SessionStatus.DONE: "cyan",
     SessionStatus.ERROR: "red",
+    SessionStatus.AWAITING_INPUT: "bold magenta",
 }
 
 
@@ -44,21 +45,34 @@ class WorkspaceListItem(ListItem):
             SessionStatus.PAUSED: "yellow",
             SessionStatus.DONE: "bold cyan",
             SessionStatus.ERROR: "bold red",
+            SessionStatus.AWAITING_INPUT: "bold magenta blink",
         }
         style = status_styles.get(ws.status, "")
         high = self.attention_score >= HIGH_ATTENTION_THRESHOLD
+        awaiting = ws.status == SessionStatus.AWAITING_INPUT
 
-        if high:
+        muted = getattr(ws, "muted", False)
+        mute_prefix = "[dim]🔇[/] " if muted else ""
+
+        if awaiting and not muted:
+            # Blocked on user — render maximally visible: blinking magenta
+            # bell + ALL CAPS name + "[NEEDS YOU]" trailer.
+            bullet = "[bold magenta blink]🔔[/] "
+            name_render = f"[bold magenta]{ws.name.upper()}[/]"
+            trailer = "  [bold magenta blink][NEEDS YOU][/]"
+        elif high and not muted:
             bullet_color = _STATUS_COLOR.get(ws.status, "white")
             bullet = f"[{bullet_color}]●[/] "
             name_render = f"[bold]{ws.name}[/]"
+            trailer = ""
         else:
             bullet = "  "
-            name_render = ws.name
+            name_render = f"[dim]{ws.name}[/]" if muted else ws.name
+            trailer = ""
 
         yield Static(
-            f" {bullet}[{style}]{ws.short_status}[/] {name_render}  "
-            f"[dim]{ws.branch}[/]  [dim]{ws.age}[/]",
+            f" {bullet}{mute_prefix}[{style}]{ws.short_status}[/] {name_render}  "
+            f"[dim]{ws.branch}[/]  [dim]{ws.age}[/]{trailer}",
             markup=True,
         )
 

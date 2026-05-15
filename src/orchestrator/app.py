@@ -331,6 +331,25 @@ class ConductorApp(App):
     #prompt-run-btn {
         min-width: 10;
     }
+
+    #attention-banner {
+        height: 3;
+        padding: 0 1;
+        background: $error;
+        color: $text;
+        border-bottom: tall $warning;
+    }
+
+    #attention-banner Button {
+        margin-left: 1;
+        min-width: 14;
+    }
+
+    #attention-text {
+        width: 1fr;
+        content-align: left middle;
+        text-style: bold;
+    }
     """
 
     BINDINGS = [
@@ -350,6 +369,8 @@ class ConductorApp(App):
         Binding("R", "rebuild_cache", "Rebuild Cache", priority=True),
         Binding("O", "open_project", "Open project", priority=True),
         Binding("plus", "new_session_popup", "New session", priority=True),
+        Binding("M", "toggle_mute", "Mute", priority=True),
+        Binding("a", "mark_awaiting", "Mark awaiting", priority=True),
         Binding("question_mark", "help", "Help", priority=True),
         Binding("q", "quit", "Quit"),
     ]
@@ -368,10 +389,20 @@ class ConductorApp(App):
         self.session_mgr = SessionManager(self.worktree_mgr, self.config)
         self._selected: str | None = None
         self._gh_stats: GitHubStats | None = None
+        # Banner state: workspace currently surfaced + a set of names dismissed
+        # for the current session (don't re-surface until status changes again).
+        self._banner_target: str | None = None
+        self._banner_dismissed: set[str] = set()
 
     def compose(self) -> ComposeResult:
         yield Header()
         yield Static("  [dim]Loading GitHub stats…[/]", markup=True, id="gh-bar")
+        # Attention banner — hidden until a workspace needs attention.
+        with Horizontal(id="attention-banner"):
+            yield Static("", markup=True, id="attention-text")
+            yield Button("Switch to it", id="att-switch", variant="primary")
+            yield Button("Resume w/ bypass", id="att-bypass", variant="warning")
+            yield Button("Dismiss", id="att-dismiss", variant="default")
         with Horizontal(id="action-bar"):
             yield Button("+ New", id="btn-new", variant="primary")
             yield Button("▶ Start", id="btn-start", variant="success")
@@ -386,10 +417,17 @@ class ConductorApp(App):
         yield Footer()
 
     def on_mount(self) -> None:
+        # Banner starts hidden — the periodic refresh re-shows it when needed.
+        try:
+            self.query_one("#attention-banner", Horizontal).styles.display = "none"
+        except Exception:
+            pass
         self._update_status_line()
         self._start_refresh_timer()
         # Load GitHub stats for the initial repo (non-blocking).
         self._load_github_stats()
+        # Initial banner pass (in case rehydrated workspaces already need attention).
+        self._update_attention_banner()
 
     def _start_refresh_timer(self) -> None:
         self.set_interval(2.0, self._periodic_refresh)
@@ -399,6 +437,43 @@ class ConductorApp(App):
         if self._selected:
             self._refresh_session_view()
         self._update_status_line()
+        self._update_attention_banner()
+
+    def _update_attention_banner(self) -> None:
+        """Pick the highest-attention non-selected non-dismissed workspace and surface it."""
+        from .attention import HIGH_ATTENTION_THRESHOLD, compute_attention
+        try:
+            banner = self.query_one("#attention-banner", Horizontal)
+            text = self.query_one("#attention-text", Static)
+        except Exception:
+            return
+        candidates = [
+            (ws, compute_attention(ws).score)
+            for ws in self.session_mgr.workspaces.values()
+            if ws.branch != self._selected
+            and ws.branch not in self._banner_dismissed
+            and not getattr(ws, "muted", False)
+        ]
+        candidates = [c for c in candidates if c[1] >= HIGH_ATTENTION_THRESHOLD]
+        candidates.sort(key=lambda t: t[1], reverse=True)
+        if not candidates:
+            self._banner_target = None
+            banner.styles.display = "none"
+            return
+        ws, score = candidates[0]
+        self._banner_target = ws.branch
+        if ws.status == SessionStatus.AWAITING_INPUT:
+            label = f"🔔 [bold]{ws.name}[/] needs you — claude is blocked"
+        elif ws.status == SessionStatus.IDLE:
+            label = f"⚠ [bold]{ws.name}[/] is idle — give it a prompt or mute it"
+        elif ws.status == SessionStatus.ERROR:
+            label = f"⚠ [bold]{ws.name}[/] errored"
+        elif ws.status == SessionStatus.DONE:
+            label = f"✓ [bold]{ws.name}[/] finished — review the result"
+        else:
+            label = f"⚠ [bold]{ws.name}[/] needs attention"
+        text.update(f"  {label}")
+        banner.styles.display = "block"
 
     def _refresh_workspace_list(self) -> None:
         try:
@@ -470,6 +545,14 @@ class ConductorApp(App):
             sv.workspace = ws
         # Mark as viewed so its attention score drops.
         self.session_mgr.mark_viewed(event.name)
+        # Dismiss the banner for this workspace (you just switched to it).
+        self._banner_dismissed.add(event.name)
+        # Hide banner immediately if it was pointing at this one.
+        if self._banner_target == event.name:
+            try:
+                self.query_one("#attention-banner", Horizontal).styles.display = "none"
+            except Exception:
+                pass
 
     # ── Actions ────────────────────────────────────────────────────────
 
@@ -848,3 +931,72 @@ class ConductorApp(App):
     @on(Button.Pressed, "#btn-open")
     def _btn_open(self) -> None:
         self.action_open_project()
+
+    # ── Attention-banner handlers ──────────────────────────────────────
+
+    @on(Button.Pressed, "#att-switch")
+    def _att_switch(self) -> None:
+        if self._banner_target:
+            self.on_workspace_selected(WorkspaceSelected(self._banner_target))
+            self._refresh_workspace_list()
+            self._update_attention_banner()
+
+    @on(Button.Pressed, "#att-bypass")
+    def _att_bypass(self) -> None:
+        if not self._banner_target:
+            return
+        ws = self.session_mgr.workspaces.get(self._banner_target)
+        if not ws:
+            return
+        # Switch to that workspace and re-launch with bypass.
+        self.on_workspace_selected(WorkspaceSelected(ws.branch))
+        if not ws.prompt:
+            self.notify(
+                f"{ws.name}: no prompt to resume — type one in the prompt bar",
+                severity="warning",
+            )
+            return
+        self._launch_bypass(ws.branch, ws.prompt)
+
+    @work
+    async def _launch_bypass(self, name: str, prompt: str) -> None:
+        try:
+            await self.session_mgr.launch(name, prompt, bypass_permissions=True)
+            self.notify(f"Resumed {name} with --dangerously-skip-permissions")
+        except Exception as e:
+            self.notify(f"Resume failed: {e}", severity="error")
+
+    @on(Button.Pressed, "#att-dismiss")
+    def _att_dismiss(self) -> None:
+        if self._banner_target:
+            self._banner_dismissed.add(self._banner_target)
+            self._update_attention_banner()
+
+    # ── Mute & mark-awaiting ───────────────────────────────────────────
+
+    def action_toggle_mute(self) -> None:
+        if not self._selected:
+            self.notify("Select a workspace first", severity="warning")
+            return
+        new = self.session_mgr.toggle_mute(self._selected)
+        if new is None:
+            return
+        self.notify(f"{self._selected} {'muted' if new else 'unmuted'}")
+        # Clear it from dismissed (so unmute re-surfaces if attention rises).
+        self._banner_dismissed.discard(self._selected)
+        self._refresh_workspace_list()
+        self._update_attention_banner()
+
+    def action_mark_awaiting(self) -> None:
+        """Manually mark the selected workspace as AWAITING_INPUT (escape hatch
+        when the auto-detection misses a stuck session)."""
+        if not self._selected:
+            self.notify("Select a workspace first", severity="warning")
+            return
+        ws = self.session_mgr.workspaces.get(self._selected)
+        if not ws:
+            return
+        self.session_mgr._set_status(ws, SessionStatus.AWAITING_INPUT)
+        self.notify(f"{self._selected} marked AWAITING_INPUT")
+        self._refresh_workspace_list()
+        self._update_attention_banner()

@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 
 from .config import Config
-from .models import Checkpoint, SessionStatus, Workspace
+from .models import MAX_EVENTS, Checkpoint, SessionStatus, Workspace
 from .notify import Notifier
 from .state import StateStore
 from .telemetry import TokenLedger
@@ -116,6 +116,8 @@ class SessionManager:
             val = saved.get(fld)
             if isinstance(val, (int, float)) and getattr(ws, fld) is None:
                 setattr(ws, fld, float(val))
+        if "muted" in saved:
+            ws.muted = bool(saved.get("muted"))
 
     def adopt_workspace(self, ws: Workspace) -> Workspace:
         """Register a workspace, merging any saved state on top."""
@@ -140,9 +142,19 @@ class SessionManager:
                 last_status=ws.status.name,
                 last_viewed_at=ws.last_viewed_at,
                 last_status_change=ws.last_status_change,
+                muted=ws.muted,
             )
         except OSError:
             pass
+
+    def toggle_mute(self, name: str) -> bool | None:
+        """Flip workspace.muted; returns the new value, or None if unknown."""
+        ws = self.workspaces.get(name)
+        if ws is None:
+            return None
+        ws.muted = not ws.muted
+        self._persist_workspace(ws)
+        return ws.muted
 
     def mark_viewed(self, name: str) -> None:
         """Record that the user opened this workspace's view (drops attention score)."""
@@ -175,6 +187,22 @@ class SessionManager:
             ws.last_status_change = time.time()
         ws.status = status
         self._persist_workspace(ws)
+        # Escalate AWAITING_INPUT — drop everything urgency.
+        if status == SessionStatus.AWAITING_INPUT and prev != SessionStatus.AWAITING_INPUT:
+            # Terminal bell — terminal will flash/beep natively.
+            try:
+                import sys as _sys
+                _sys.stderr.write("\a")
+                _sys.stderr.flush()
+            except Exception:
+                pass
+            if self.notifications_enabled:
+                self.notifier.notify(
+                    "Claude needs your input",
+                    f"{ws.name} is waiting — switch to it",
+                    urgency="critical",
+                )
+                self.notifier.play_sound("error")  # use the distinct urgent sound
         # Notification + sound on transition from RUNNING
         if prev == SessionStatus.RUNNING and self.notifications_enabled:
             if status == SessionStatus.DONE:
@@ -220,8 +248,18 @@ class SessionManager:
         self._persist_workspace(ws)
         return ws
 
-    async def launch(self, name: str, prompt: str | None = None) -> None:
-        """Launch a Claude Code session in the workspace."""
+    async def launch(
+        self,
+        name: str,
+        prompt: str | None = None,
+        bypass_permissions: bool = False,
+    ) -> None:
+        """Launch a Claude Code session in the workspace.
+
+        When `bypass_permissions=True`, passes --dangerously-skip-permissions so
+        claude won't pause for tool approval — used by the inline 'Resume w/
+        bypass' action when a workspace is in AWAITING_INPUT.
+        """
         ws = self.workspaces.get(name)
         if not ws:
             raise ValueError(f"Unknown workspace: {name}")
@@ -231,8 +269,6 @@ class SessionManager:
         if prompt is not None:
             ws.prompt = prompt
 
-        # Build the claude command — `-p` (print) is non-interactive; stream-json
-        # gives us per-turn usage telemetry. Prompt is positional, not a flag.
         cmd = [
             "claude",
             "-p",
@@ -241,6 +277,8 @@ class SessionManager:
             "--verbose",
             "--include-partial-messages",
         ]
+        if bypass_permissions:
+            cmd.append("--dangerously-skip-permissions")
         if ws.prompt:
             cmd.append(ws.prompt)
 
@@ -339,6 +377,10 @@ class SessionManager:
                 log_file.write(text)
                 log_file.flush()
 
+        # Track if claude needs human input (permission denial / question).
+        needs_input = False
+        last_result_text = ""
+
         try:
             while True:
                 line = await proc.stdout.readline()
@@ -360,6 +402,21 @@ class SessionManager:
                 except Exception:
                     pass
 
+                # Append to structured event log (capped)
+                try:
+                    ws.events.append(event)
+                    if len(ws.events) > MAX_EVENTS:
+                        ws.events = ws.events[-MAX_EVENTS:]
+                except Exception:
+                    pass
+
+                # Detect approval-required / impeded state
+                if event.get("type") == "result":
+                    denials = event.get("permission_denials") or []
+                    if denials:
+                        needs_input = True
+                    last_result_text = str(event.get("result") or "")
+
                 # Extract human-readable text for the Output tab
                 text = _extract_event_text(event)
                 if text:
@@ -369,9 +426,30 @@ class SessionManager:
                 log_file.close()
 
         exit_code = await proc.wait()
-        self._set_status(
-            ws, SessionStatus.DONE if exit_code == 0 else SessionStatus.ERROR
-        )
+
+        # Question heuristic: claude's final text ends with `?` or contains
+        # approval-seeking phrasing.
+        if not needs_input and last_result_text:
+            t = last_result_text.lower().strip()
+            if t.endswith("?") or any(
+                phrase in t
+                for phrase in (
+                    "should i ",
+                    "do you want",
+                    "please confirm",
+                    "would you like",
+                    "approve",
+                    "permission denied",
+                )
+            ):
+                needs_input = True
+
+        if needs_input:
+            self._set_status(ws, SessionStatus.AWAITING_INPUT)
+        else:
+            self._set_status(
+                ws, SessionStatus.DONE if exit_code == 0 else SessionStatus.ERROR
+            )
         ws.pid = None
         self._processes.pop(name, None)
         self._cancel_auto_checkpoint(name)

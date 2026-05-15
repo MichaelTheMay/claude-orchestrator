@@ -77,16 +77,28 @@ def test_running_long_scales_up():
     assert 40 <= score <= 60
 
 
-def test_idle_fresh_is_zero():
+def test_idle_default_is_high_attention():
+    """IDLE = needs user input by default. User must Mute to silence."""
     ws = make_ws(status=SessionStatus.IDLE)
+    info = compute_attention(ws)
+    assert info.score == 90
+    assert info.unreviewed
+
+
+def test_idle_muted_is_zero():
+    ws = make_ws(status=SessionStatus.IDLE, muted=True)
     assert compute_attention(ws).score == 0
 
 
-def test_idle_just_stopped_is_stalled():
-    now = time.time()
-    ws = make_ws(status=SessionStatus.IDLE, last_status_change=now - 30)
-    info = compute_attention(ws, now=now)
-    assert info.score == 70  # stalled
+def test_awaiting_input_is_max():
+    ws = make_ws(status=SessionStatus.AWAITING_INPUT)
+    assert compute_attention(ws).score == 100
+
+
+def test_muted_overrides_everything():
+    """Muted workspaces never nag, even if they'd otherwise score 100."""
+    ws = make_ws(status=SessionStatus.ERROR, muted=True)
+    assert compute_attention(ws).score == 0
 
 
 def test_high_threshold_constant():

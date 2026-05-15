@@ -39,18 +39,29 @@ def is_unreviewed(ws: Workspace) -> bool:
 def compute_attention(ws: Workspace, now: float | None = None) -> AttentionInfo:
     """Return an AttentionInfo for the given workspace.
 
+    Default stance: ANY workspace that can't make progress without the user is
+    high-attention. The user explicitly Mutes a workspace to silence it.
+
     Scoring:
-      100  ERROR (always — clear by removing or rerunning)
-       80  DONE within last 5 min, unreviewed
-       70  IDLE-after-RUNNING (had pid, now idle, no recent output: probably stalled)
-       50  DONE older than 5 min, still unreviewed
-       40  RUNNING > 10 min (the longer it runs, the more attention up to 60)
-       20  RUNNING under 10 min
-       15  PAUSED
-        0  IDLE, fresh (default)
+      0    Muted (user opted out — silent)
+      100  AWAITING_INPUT (claude literally blocked on user)
+      100  ERROR (something failed)
+      90   IDLE (needs a prompt OR user decision after stop) — default nag
+      80   DONE within last 5 min, unreviewed
+      50   DONE older, still unreviewed
+      40+  RUNNING > 10 min (long-runner, scales up to 60)
+      20   RUNNING under 10 min
+      15   PAUSED
+       5   DONE, reviewed
     """
     now = now if now is not None else time.time()
     status = ws.status
+
+    if getattr(ws, "muted", False):
+        return AttentionInfo(0, False, "muted")
+
+    if status == SessionStatus.AWAITING_INPUT:
+        return AttentionInfo(100, True, "awaiting-input")
 
     if status == SessionStatus.ERROR:
         return AttentionInfo(100, is_unreviewed(ws), "error")
@@ -65,11 +76,6 @@ def compute_attention(ws: Workspace, now: float | None = None) -> AttentionInfo:
         return AttentionInfo(5, False, "done-reviewed")
 
     if status == SessionStatus.RUNNING:
-        # Stall detection: pid is set but no fresh status change in a while.
-        # Heuristic — claude streams text constantly; if last_status_change is
-        # very recent (transition to RUNNING) AND it's been long since, we can't
-        # tell stall from "still working". Skip stall here; only mark stall when
-        # status moves to IDLE after RUNNING (see below).
         start = ws.last_status_change or ws.created_at
         running_min = (now - start) / 60.0
         if running_min > 10:
@@ -78,18 +84,10 @@ def compute_attention(ws: Workspace, now: float | None = None) -> AttentionInfo:
         return AttentionInfo(20, False, "running")
 
     if status == SessionStatus.IDLE:
-        # Stalled: IDLE but had a recent status change away from RUNNING.
-        # The session.py path sets status to DONE/ERROR on subprocess exit, so
-        # IDLE-after-RUNNING really means user-initiated stop (action_stop_session)
-        # which also routes through _set_status to IDLE. Treat any IDLE that was
-        # recently a RUNNING (via pid being non-None at status-change time) as
-        # possibly stalled — but we don't have that breadcrumb. Conservative:
-        # IDLE with a recent status_change is "user just stopped this", score 30.
-        if ws.last_status_change is not None:
-            since_min = (now - ws.last_status_change) / 60.0
-            if since_min < 3:
-                return AttentionInfo(70, is_unreviewed(ws), "idle-stalled")
-        return AttentionInfo(0, False, "idle")
+        # IDLE = needs user input by default (unless muted, handled above).
+        # The user gave us a workspace; we want to do something with it. The
+        # ball is in their court — set a prompt, run, or mute.
+        return AttentionInfo(90, True, "idle-needs-input")
 
     if status == SessionStatus.PAUSED:
         return AttentionInfo(15, is_unreviewed(ws), "paused")
