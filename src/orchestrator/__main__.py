@@ -49,6 +49,11 @@ def main() -> None:
         help="Check the environment (git, claude, clipboard, notify-send) and exit",
     )
     parser.add_argument(
+        "--with-size",
+        action="store_true",
+        help="With --status: compute and include disk usage per workspace (slow on large worktrees)",
+    )
+    parser.add_argument(
         "-V", "--version",
         action="version",
         version="%(prog)s 0.1.0",
@@ -86,6 +91,7 @@ def main() -> None:
             config_path,
             as_json=args.json,
             status_filter=args.filter,
+            with_size=args.with_size,
         )
         return
 
@@ -99,6 +105,7 @@ def _print_status(
     config_path: Path | None,
     as_json: bool = False,
     status_filter: str | None = None,
+    with_size: bool = False,
 ) -> None:
     from .attention import compute_attention
     from .config import Config, RepoConfig
@@ -130,8 +137,13 @@ def _print_status(
         except ValueError as e:
             print(f"Error: {e}", file=sys.stderr)
             sys.exit(2)
+    sizes: dict[str, int] | None = None
+    if with_size:
+        from .disk import workspace_size
+
+        sizes = {ws.name: workspace_size(ws.worktree_path) for ws, _ in rows}
     renderer = format_status_json if as_json else format_status_table
-    sys.stdout.write(renderer(rows))
+    sys.stdout.write(renderer(rows, sizes=sizes))
 
 
 def _init_config(repo_path: Path) -> None:

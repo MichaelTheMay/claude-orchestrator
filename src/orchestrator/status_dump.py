@@ -48,12 +48,18 @@ def format_status_summary(rows: Iterable[tuple[Workspace, int]]) -> str:
     return ", ".join(parts) + tail
 
 
-def format_status_table(rows: Iterable[tuple[Workspace, int]]) -> str:
+def format_status_table(
+    rows: Iterable[tuple[Workspace, int]],
+    sizes: dict[str, int] | None = None,
+) -> str:
     """Render (workspace, attention_score) pairs as a fixed-width table.
 
-    Columns: SCORE  STATUS  NAME  BRANCH  AGE  [MUTED]
+    Columns: SCORE  STATUS  NAME  BRANCH  AGE  [SIZE]  FLAGS
     Higher score first is the caller's responsibility — we render as given.
+    If `sizes` is given, a SIZE column is inserted.
     """
+    from .disk import format_size
+
     rows = list(rows)
     if not rows:
         return "No workspaces.\n"
@@ -63,24 +69,39 @@ def format_status_table(rows: Iterable[tuple[Workspace, int]]) -> str:
     branch_w = max(len(ws.branch) for ws, _ in rows)
     branch_w = max(branch_w, len("BRANCH"))
 
+    size_col = ""
+    if sizes is not None:
+        size_col = f"  {'SIZE':>9}"
+
     header = (
         f"{'SCORE':>5}  {'STATUS':<14}  {'NAME':<{name_w}}  "
-        f"{'BRANCH':<{branch_w}}  {'AGE':>6}  FLAGS"
+        f"{'BRANCH':<{branch_w}}  {'AGE':>6}{size_col}  FLAGS"
     )
     lines = [header, "-" * len(header)]
     for ws, score in rows:
         flags = "muted" if ws.muted else ""
+        size_part = ""
+        if sizes is not None:
+            size_part = f"  {format_size(sizes.get(ws.name, 0)):>9}"
         lines.append(
             f"{score:>5}  {ws.status.value:<14}  {ws.name:<{name_w}}  "
-            f"{ws.branch:<{branch_w}}  {ws.age:>6}  {flags}"
+            f"{ws.branch:<{branch_w}}  {ws.age:>6}{size_part}  {flags}"
         )
     return "\n".join(lines) + "\n"
 
 
-def format_status_json(rows: Iterable[tuple[Workspace, int]]) -> str:
-    """Same data as the table, but JSON for scripts / pipes."""
-    payload = [
-        {
+def format_status_json(
+    rows: Iterable[tuple[Workspace, int]],
+    sizes: dict[str, int] | None = None,
+) -> str:
+    """Same data as the table, but JSON for scripts / pipes.
+
+    If `sizes` is provided (mapping workspace name → bytes), each entry gets
+    a `size_bytes` field.
+    """
+    payload = []
+    for ws, score in rows:
+        entry = {
             "name": ws.name,
             "branch": ws.branch,
             "status": ws.status.value,
@@ -90,6 +111,7 @@ def format_status_json(rows: Iterable[tuple[Workspace, int]]) -> str:
             "worktree_path": str(ws.worktree_path),
             "pid": ws.pid,
         }
-        for ws, score in rows
-    ]
+        if sizes is not None:
+            entry["size_bytes"] = sizes.get(ws.name, 0)
+        payload.append(entry)
     return json.dumps(payload, indent=2) + "\n"

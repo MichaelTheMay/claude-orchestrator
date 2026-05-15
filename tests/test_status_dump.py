@@ -139,3 +139,23 @@ def test_summary_counts_and_muted():
     assert "2 idle" in out
     assert "1 running" in out
     assert "(1 muted)" in out
+
+
+def test_table_with_sizes_adds_column():
+    rows = [(_ws("a", "br-a", SessionStatus.IDLE), 1)]
+    out = format_status_table(rows, sizes={"a": 2048})
+    assert "SIZE" in out
+    assert "2.0 KB" in out
+
+
+def test_json_with_sizes_adds_field():
+    rows = [(_ws("a", "br-a", SessionStatus.IDLE), 1)]
+    out = format_status_json(rows, sizes={"a": 4096})
+    data = json.loads(out)
+    assert data[0]["size_bytes"] == 4096
+
+
+def test_table_without_sizes_no_size_column():
+    rows = [(_ws("a", "br-a", SessionStatus.IDLE), 1)]
+    out = format_status_table(rows)
+    assert "SIZE" not in out
