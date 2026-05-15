@@ -40,6 +40,18 @@ class WorkspaceListItem(ListItem):
         )
 
 
+class WorkspaceListView(ListView):
+    """ListView for workspaces."""
+
+    def __init__(self, workspaces: dict[str, Workspace]) -> None:
+        super().__init__(id="ws-listview")
+        self.workspaces = workspaces
+
+    def compose(self) -> ComposeResult:
+        for ws in self.workspaces.values():
+            yield WorkspaceListItem(ws)
+
+
 class WorkspaceList(Widget):
     """Sidebar listing all workspaces."""
 
@@ -50,10 +62,7 @@ class WorkspaceList(Widget):
         if not self.workspaces:
             yield Static("  [dim]No workspaces yet.[/]\n  Press [bold]n[/] to create one.", markup=True)
         else:
-            lv = ListView(id="ws-listview")
-            for ws in self.workspaces.values():
-                lv.mount(WorkspaceListItem(ws))
-            yield lv
+            yield WorkspaceListView(self.workspaces)
 
     def on_list_view_selected(self, event: ListView.Selected) -> None:
         item = event.item

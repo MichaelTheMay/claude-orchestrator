@@ -20,6 +20,60 @@ class SessionManager:
         self._processes: dict[str, asyncio.subprocess.Process] = {}
         self._output_tasks: dict[str, asyncio.Task] = {}
         self._checkpoint_turn: dict[str, int] = {}
+        self.load_workspaces()
+
+    def load_workspaces(self) -> None:
+        """Load existing worktrees as workspaces."""
+        try:
+            worktrees = self.worktree_mgr.list_worktrees()
+        except Exception:
+            return
+        
+        for wt in worktrees:
+            try:
+                path = Path(wt["path"])
+                # Skip the main repo worktree
+                if path == self.worktree_mgr.repo_path:
+                    continue
+                # Only load worktrees within our managed directory
+                try:
+                    path.relative_to(self.worktree_mgr.worktree_base)
+                except ValueError:
+                    continue  # Not within our worktree base
+                
+                branch = wt.get("branch")
+                if not branch:
+                    # Fallback to path name if branch not found
+                    branch = path.name
+                if branch.startswith("refs/heads/"):
+                    branch = branch.replace("refs/heads/", "")
+                
+                # Set up output log path
+                log_dir = path / ".conductor"
+                log_path = log_dir / "output.log"
+                
+                # Try to read existing output if available
+                last_output = ""
+                if log_path.exists():
+                    try:
+                        with open(log_path, "r") as f:
+                            last_output = f.read()
+                    except Exception:
+                        pass
+                
+                ws = Workspace(
+                    name=branch,
+                    branch=branch,
+                    worktree_path=path,
+                    repo_path=self.worktree_mgr.repo_path,
+                    output_log_path=log_path,
+                    last_output=last_output[-8000:] if last_output else "",  # Keep last 8000 chars
+                )
+                self.workspaces[branch] = ws
+                self._checkpoint_turn[branch] = 0
+            except Exception:
+                # Skip this worktree if there's an error
+                continue
 
     async def create_workspace(
         self,
@@ -64,7 +118,7 @@ class SessionManager:
             ws.prompt = prompt
 
         # Build the claude command
-        cmd = ["claude", "--no-input"]
+        cmd = ["claude"]
         if ws.prompt:
             cmd.extend(["--prompt", ws.prompt])
 
